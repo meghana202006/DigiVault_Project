@@ -8,62 +8,32 @@ export const ProgressProvider = ({ children }) => {
 
     /**
      * MANUAL UPDATE: Call this from your Axios/Fetch upload function.
-     * It scales 0-100% local progress to 0-50% on the UI.
+     * Progress 0-100% (no backend WebSocket).
      */
     const updateLocalProgress = useCallback((fileId, percent) => {
-        setUploads((prev) => {
-            // If we already started receiving socket data (50%+), ignore local updates
-            if (prev[fileId]?.isSocketData) return prev;
-
-            return {
-                ...prev,
-                [fileId]: {
-                    progress: Math.round(percent / 2), // Scale 100% down to 50%
-                    stage: 'Uploading to server...',
-                    isSocketData: false
-                }
-            };
-        });
-    }, []);
-
-    useEffect(() => {
-        // Replace with your actual production WebSocket URL
-        const socket = new WebSocket('ws://localhost:5000'); 
-
-        socket.onmessage = (event) => {
-            try {
-                const data = JSON.parse(event.data);
-
-                // 1. Handle Real-time Progress from Backend (50% - 100%)
-                if (data.type === 'UPLOAD_PROGRESS') {
-                    setUploads((prev) => ({
-                        ...prev,
-                        [data.fileId]: {
-                            progress: data.progress, // Backend already sends 50-100
-                            stage: data.stage || 'Syncing to Cloud',
-                            isSocketData: true // Mark as socket data to override local
-                        },
-                    }));
-                }
-
-                // 2. Handle Completion & Cleanup
-                if (data.type === 'REFRESH_FILES') {
-                    setUploads((prev) => {
-                        const newUploads = { ...prev };
-                        // Remove the tracker so the FileListItem returns to "normal" mode
-                        delete newUploads[data.fileId || data.userId]; 
-                        return newUploads;
-                    });
-                }
-            } catch (err) {
-                console.error("Error parsing socket message", err);
+        setUploads((prev) => ({
+            ...prev,
+            [fileId]: {
+                progress: Math.round(percent),
+                stage: percent >= 100 ? 'Complete' : 'Uploading...',
+                isSocketData: false
             }
-        };
-
-        socket.onclose = () => console.log("Upload Socket disconnected");
-
-        return () => socket.close();
+        }));
     }, []);
+
+    // Clear completed uploads after delay so UI returns to normal
+    useEffect(() => {
+        const completed = Object.entries(uploads).filter(([, v]) => v?.progress >= 100);
+        if (completed.length === 0) return;
+        const t = setTimeout(() => {
+            setUploads((prev) => {
+                const next = { ...prev };
+                completed.forEach(([id]) => delete next[id]);
+                return next;
+            });
+        }, 2000);
+        return () => clearTimeout(t);
+    }, [uploads]);
 
     return (
         <ProgressContext.Provider value={{ uploads, updateLocalProgress }}>

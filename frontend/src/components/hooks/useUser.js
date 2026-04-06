@@ -1,16 +1,27 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import axiosInstance from '../../utils/axiosInstance';
 
 const useUser = () => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
 
+    const refetch = useCallback(async () => {
+        try {
+            const res = await axiosInstance.get('/users/getCurrentUser');
+            setUser(res.data);
+            return res.data;
+        } catch (err) {
+            console.error('Error fetching user:', err);
+            setUser(null);
+            throw err;
+        }
+    }, []);
+
     useEffect(() => {
         let isMounted = true;
 
         const fetchUser = async () => {
             try {
-                // Use axiosInstance which automatically handles token refresh on 401
                 const res = await axiosInstance.get('/users/getCurrentUser');
 
                 if (isMounted) {
@@ -18,8 +29,6 @@ const useUser = () => {
                     setLoading(false);
                 }
             } catch (err) {
-                // axiosInstance interceptor handles token refresh automatically
-                // If refresh fails, it redirects to login
                 console.error('Error fetching user:', err);
                 if (isMounted) {
                     setUser(null);
@@ -35,7 +44,7 @@ const useUser = () => {
         };
     }, []);
 
-    return { user, loading };
+    return { user, loading, refetch };
 };
 
 export default useUser;

@@ -8,8 +8,8 @@ import {
 } from "lucide-react";
 import useAuthLoader from "../../hooks/useAuthLoader";
 import { resetpwdStyles as styles } from "../../../styles/tailwindClasses";
-import axios from "axios";
-import { getApiBaseURL } from "../../../utils/axiosInstance";
+import axiosInstance from "../../../utils/axiosInstance";
+import { isSecurityBlockError } from "../../../utils/securityBlock";
 import ModalContainer from "../../shared/ModalContainer";
 import Toast from "../../shared/Toast";
 
@@ -42,11 +42,9 @@ function EmailStep({userData , onNext}) {
       }
       try{
           loader.start()
-          const res = await axios.post(`${getApiBaseURL()}/users/resendOTP`,
-            {
-                email : formData.email
-            }
-          )
+          await axiosInstance.post("/users/resendOTP", {
+            email: formData.email,
+          });
           const emailToPass = formData.email;
           setFormData((prev)=>({
             ...prev,
@@ -65,11 +63,14 @@ function EmailStep({userData , onNext}) {
               }, 1200);
             }, 80);
           }, 80);
-      }catch(err){
-          // Wait for progress to show, then stop on error
+      } catch (err) {
           setTimeout(() => {
             loader.stop();
-            setToast({ message: err.response?.data?.message || "Failed to send OTP. Please try again.", type: "error" });
+            if (isSecurityBlockError(err)) return;
+            setToast({
+              message: err.response?.data?.message || "Failed to send OTP. Please try again.",
+              type: "error",
+            });
           }, 500);
       }
   }

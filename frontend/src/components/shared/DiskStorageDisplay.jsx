@@ -81,7 +81,7 @@ function DiskStorageDisplay() {
         <div className="flex flex-wrap gap-4">
           {/* Upload Button */}
           <button onClick={handleUploadFiles}
-                  className="flex items-center gap-3 px-6 py-3.5 
+                  className="flex items-center gap-3 px-6 py-3.5 cursor-pointer
                            bg-white text-blue-600 font-semibold rounded-xl
                            hover:bg-white/95 hover:scale-105 
                            transition-all duration-300 shadow-lg">
@@ -91,7 +91,7 @@ function DiskStorageDisplay() {
 
           {/* New Folder Button */}
           <button onClick={handleNewFolder}
-                  className="flex items-center gap-3 px-6 py-3.5 
+                  className="flex items-center gap-3 px-6 py-3.5 cursor-pointer
                            bg-white/10 backdrop-blur-sm text-white 
                            font-semibold rounded-xl border border-white/30
                            hover:bg-white/20 hover:scale-105 

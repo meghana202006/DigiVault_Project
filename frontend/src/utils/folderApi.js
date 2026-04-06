@@ -5,13 +5,19 @@ import { normalizeSectionType } from './sectionTypeHelper';
  * Create a new folder
  * @param {string} folderName - Name of the folder
  * @param {string} sectionType - Section type (document, image, audio, video, private)
+ * @param {string|null} parentId - Optional parent folder ID for nested creation
  * @returns {Promise} API response
  */
-export const createFolder = async (folderName, sectionType) => {
+export const createFolder = async (folderName, sectionType, parentId = null) => {
   try {
-    const response = await axiosInstance.post('/files/create-folder', {
+    const payload = {
       name: folderName,
       sectionType: sectionType
+    };
+    if (parentId) payload.parentId = parentId;
+
+    const response = await axiosInstance.post('/files/create-folder', {
+      ...payload
     });
     return response.data;
   } catch (error) {
@@ -23,21 +29,19 @@ export const createFolder = async (folderName, sectionType) => {
 /**
  * Get folders for a specific section
  * @param {string} sectionType - Section type (document, image, audio, video, private)
+ * @param {string} [parentId] - Optional parent folder ID; omit for root-level folders
  * @returns {Promise} API response with folders array
  */
-export const getFolders = async (sectionType) => {
+export const getFolders = async (sectionType, parentId = null) => {
   try {
-    console.log('Fetching folders for sectionType:', sectionType);
-    const response = await axiosInstance.get('/files/folders', {
-      params: {
-        sectionType: sectionType
-      }
-    });
-    console.log('getFolders API response:', response.data);
+    const params = { sectionType };
+    if (parentId != null && parentId !== '') {
+      params.parentId = parentId;
+    }
+    const response = await axiosInstance.get('/files/folders', { params });
     return response.data;
   } catch (error) {
     console.error('Error fetching folders:', error);
-    console.error('Error response:', error.response?.data);
     throw error;
   }
 };
@@ -132,6 +136,53 @@ export const deleteFolder = async (folderId) => {
     return response.data;
   } catch (error) {
     console.error('Error deleting folder:', error);
+    throw error;
+  }
+};
+
+/**
+ * Rename a folder (storage + DB, including nested paths).
+ * @param {string} folderId
+ * @param {string} name - New folder name (no path separators)
+ */
+export const renameFolder = async (folderId, name) => {
+  try {
+    const response = await axiosInstance.patch(`/files/folder/${folderId}/rename`, { name });
+    return response.data;
+  } catch (error) {
+    console.error('Error renaming folder:', error);
+    throw error;
+  }
+};
+
+/**
+ * Get trashed folders for current user (recent first).
+ */
+export const getTrashedFolders = async () => {
+  try {
+    const response = await axiosInstance.get('/files/folders-trash');
+    return {
+      message: response.data?.message || 'Trashed folders fetched',
+      folders: Array.isArray(response.data?.folders) ? response.data.folders : []
+    };
+  } catch (error) {
+    console.error('Error fetching trashed folders:', error);
+    throw error;
+  }
+};
+
+/**
+ * Restore a trashed folder by id.
+ */
+export const restoreFolder = async (folderId) => {
+  try {
+    const response = await axiosInstance.post(`/files/folder/restore/${folderId}`);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('files:cache-updated'));
+    }
+    return response.data;
+  } catch (error) {
+    console.error('Error restoring folder:', error);
     throw error;
   }
 };

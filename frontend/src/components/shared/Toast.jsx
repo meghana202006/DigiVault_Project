@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle, AlertCircle, X } from 'lucide-react';
+import { CheckCircle, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 
 function Toast({ message, type = 'success', onClose, duration = 3000 }) {
   const [isVisible, setIsVisible] = useState(false);
@@ -39,19 +39,29 @@ function Toast({ message, type = 'success', onClose, duration = 3000 }) {
     }, 300);
   };
 
-  const bgColor = type === 'success' 
-    ? 'bg-green-400/30 backdrop-blur-md border-green-600 border-2' 
-    : 'bg-red-400/30 backdrop-blur-md border-red-500 border-2';
-  
-  const textColor = type === 'success' 
-    ? 'text-white' 
-    : 'text-white';
+  const bgColor =
+    type === 'success'
+      ? 'bg-emerald-600/95 backdrop-blur-md border-2 border-emerald-400 shadow-emerald-900/40'
+      : type === 'warning'
+        ? 'bg-amber-600/95 backdrop-blur-md border-2 border-amber-400 shadow-amber-900/40'
+        : type === 'info'
+          ? 'bg-cyan-700/95 backdrop-blur-md border-2 border-cyan-400 shadow-cyan-900/40'
+          : 'bg-red-600/95 backdrop-blur-md border-2 border-red-400 shadow-red-900/40';
 
-  const Icon = type === 'success' ? CheckCircle : AlertCircle;
+  const textColor = 'text-white';
+
+  const Icon =
+    type === 'success'
+      ? CheckCircle
+      : type === 'warning'
+        ? AlertTriangle
+        : type === 'info'
+          ? Info
+          : AlertCircle;
 
   return (
     <div
-      className={`fixed top-4 left-1/2 transform -translate-x-1/2 z-[100] transition-all duration-300 ${
+      className={`fixed top-4 left-1/2 transform -translate-x-1/2 z-[10050] transition-all duration-300 ${
         isClosing 
           ? 'opacity-0 translate-y-[-20px]' 
           : isVisible 
@@ -64,7 +74,13 @@ function Toast({ message, type = 'success', onClose, duration = 3000 }) {
         <div className="absolute top-0 left-0 w-full h-1 bg-slate-700/30">
           <div 
             className={`h-full transition-all duration-50 ${
-              type === 'success' ? 'bg-green-600/80' : 'bg-red-600/80'
+              type === 'success'
+                ? 'bg-emerald-300'
+                : type === 'warning'
+                  ? 'bg-amber-200'
+                  : type === 'info'
+                    ? 'bg-cyan-200'
+                    : 'bg-red-300'
             }`}
             style={{ width: `${progress}%` }}
           ></div>

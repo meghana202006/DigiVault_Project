@@ -1,7 +1,5 @@
-import axios from 'axios';
-import { getApiBaseURL } from './axiosInstance';
-
-const getUsersApiURL = () => `${getApiBaseURL()}/users`;
+import axiosInstance from './axiosInstance';
+import { isSecurityBlockError } from './securityBlock';
 
 /**
  * Check if a username is available
@@ -19,10 +17,9 @@ const checkUsernameAvailability = async (username) => {
     }
 
     try {
-        const response = await axios.post(
-            `${getUsersApiURL()}/checkUsername`,
-            { username: username.trim() }
-        );
+        const response = await axiosInstance.post('/users/checkUsername', {
+            username: username.trim(),
+        });
         
         return {
             available: response.data.available,
@@ -30,11 +27,14 @@ const checkUsernameAvailability = async (username) => {
             error: false
         };
     } catch (err) {
-        console.log(err)
+        console.log(err);
+        if (isSecurityBlockError(err)) {
+            return { available: null, message: '', error: false };
+        }
         return {
             available: false,
             message: err.response?.data?.message || 'Error checking username',
-            error: true
+            error: true,
         };
     }
 };
@@ -55,10 +55,9 @@ const checkEmailAvailability = async (email) => {
     }
 
     try {
-        const response = await axios.post(
-            `${getUsersApiURL()}/checkEmail`,
-            { email: email.trim() }
-        );
+        const response = await axiosInstance.post('/users/checkEmail', {
+            email: email.trim(),
+        });
         
         return {
             available: response.data.available,
@@ -66,6 +65,9 @@ const checkEmailAvailability = async (email) => {
             error: false
         };
     } catch (err) {
+        if (isSecurityBlockError(err)) {
+            return { available: null, message: '', error: false };
+        }
         // Handle both 400 (invalid format) and 500 (server error) responses
         const errorMessage = err.response?.data?.message || 'Error checking email';
         const isFormatError = err.response?.status === 400 && errorMessage.includes('format');

@@ -7,15 +7,23 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "postinstall": "shx mkdir -p public/lib/webviewer && shx cp -R node_modules/@pdftron/webviewer/public/* public/lib/webviewer"
   },
   "dependencies": {
+    "@heroicons/react": "^2.2.0",
+    "@pdftron/webviewer": "^10.6.0",
+    "@simplewebauthn/browser": "^13.3.0",
     "@studio-freight/lenis": "^1.0.42",
     "@tailwindcss/vite": "^4.1.18",
     "axios": "^1.13.2",
+    "chart.js": "^4.5.1",
     "idb": "^8.0.3",
+    "jszip": "^3.10.1",
     "lucide-react": "^0.562.0",
     "megajs": "^1.3.9",
+    "plyr": "^3.8.4",
+    "plyr-react": "^6.0.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-icons": "^5.5.0",
@@ -33,6 +41,7 @@
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
     "globals": "^16.5.0",
+    "shx": "^0.3.4",
     "vite": "^7.2.4"
   }
 }

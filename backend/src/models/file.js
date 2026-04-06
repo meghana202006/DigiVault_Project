@@ -51,8 +51,21 @@ const fileSchema = new mongoose.Schema({
         type: String,
         required :true
     },
-  
-  createdAt: { type: Date, default: Date.now }
+  originalPath: {
+    type: String
+  },
+  isTrashed: {
+    type: Boolean,
+    default: false,
+    index: true
+  },
+  deletedAt: {
+    type: Date
+  },
+
+  createdAt: { type: Date, default: Date.now },
+  /** Set when file is updated (e.g. rename); kept in sync in DB and Redis. */
+  updatedAt: { type: Date }
 });
 
 // Check if 'File' already exists. If yes, reuse it. If no, create it.

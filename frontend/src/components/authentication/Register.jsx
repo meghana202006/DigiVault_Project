@@ -1,13 +1,13 @@
-import React, { useMemo, useState, useEffect} from "react";
+import React, { useMemo, useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { generateRandomSalt } from "../../utils/megaHelpers/saltGenerator";
 import { deriveMasterKey } from "../../utils/megaHelpers/genMasterKey";
 import { useHashRoute } from "../hooks/useHashRoute";
 import useUsernameAvailability from "../hooks/useUsernameAvailability";
 import useEmailAvailability from "../hooks/useEmailAvailability";
-import FormField from "../shared/FormField";
-import axios from "axios";
-import { getApiBaseURL } from "../../utils/axiosInstance";
+
+import axiosInstance from "../../utils/axiosInstance";
+import { isSecurityBlockError } from "../../utils/securityBlock";
 
 import {
   ShieldCheck,
@@ -27,6 +27,24 @@ import Navbar from "../shared/Navbar";
 import Toast from "../shared/Toast";
 import RecoveryKeyDownloadModal from "../shared/RecoveryKeyDownloadModal";
 import { downloadRecoveryKey } from "../../utils/recoveryKeyDownload";
+
+const strengthLevels = [
+  { label: "Too Weak", color: "#ef4444", width: "20%" },
+  { label: "Weak", color: "#f97316", width: "40%" },
+  { label: "Fair", color: "#eab308", width: "60%" },
+  { label: "Strong", color: "#22c55e", width: "80%" },
+  { label: "Very Strong", color: "#10b981", width: "100%" },
+];
+
+function getStrength(pw) {
+  let score = 0;
+  if (pw.length >= 8) score++;
+  if (pw.length >= 12) score++;
+  if (/[A-Z]/.test(pw)) score++;
+  if (/[0-9]/.test(pw)) score++;
+  if (/[^A-Za-z0-9]/.test(pw)) score++;
+  return Math.min(score, 4);
+}
 
 function Register() {
   const initialState = {
@@ -58,14 +76,13 @@ function Register() {
     resetStatus: resetUsernameStatus
   } = useUsernameAvailability(500);
   
-  // const {
-  //   status: emailStatus,
-  //   checkEmail,
-  //   checkEmailImmediate,
-  //   resetStatus: resetEmailStatus
-  // } = useEmailAvailability(500);
+  const {
+    status: emailStatus,
+    checkEmail,
+    checkEmailImmediate,
+    resetStatus: resetEmailStatus
+  } = useEmailAvailability(500);
   
-  const { status: emailStatus, checkEmail } = useEmailAvailability(500);
   const [confirmPasswordStatus, setConfirmPasswordStatus] = useState({
     checking: false,
     matches: null, // null = not checked, true = matches, false = doesn't match
@@ -80,6 +97,7 @@ function Register() {
   // Recovery key download modal state
   const [showRecoveryModal, setShowRecoveryModal] = useState(false);
   const [recoveryData, setRecoveryData] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Check for recovery key hash on mount and load data from sessionStorage
   useEffect(() => {
@@ -232,6 +250,8 @@ function Register() {
       hasSpecialChar: /[!@#$%^&*()_+\-=\[\]{};':"\\|,.<>\/?]/.test(password),
     };
   }, [profileData.password]);
+  const strength = profileData.password ? getStrength(profileData.password) : -1;
+  const strengthInfo = strength >= 0 ? strengthLevels[strength] : null;
   const isPasswordValid = Object.values(passwordRules).every(Boolean);
   const handleFocus = () => {
     setFocusPassword(true);
@@ -239,21 +259,24 @@ function Register() {
   
   // Recovery key download handlers
   const handleRecoveryDownload = async () => {
-    // Use recoveryData from state (loaded from sessionStorage) or profileData
-    const dataToUse = recoveryData || profileData;
-    
-    if (!dataToUse.security || !dataToUse.security.salt) {
+    // Use recoveryData (which we set after a successful registration response)
+    const dataToUse = recoveryData;
+
+    if (!dataToUse || !dataToUse.security || !dataToUse.security.rawKey) {
+      setToast({ message: "Recovery data is missing. Please try again.", type: "error" });
       return false;
     }
-    
+
     try {
+      // Pass the specific security object that contains the rawKey
       const success = await downloadRecoveryKey(
-        dataToUse.security, 
+        dataToUse.security,
         dataToUse.email
       );
       return success;
     } catch (error) {
       console.error('Recovery key download error:', error);
+      setToast({ message: "Recovery key download failed.", type: "error" });
       return false;
     }
   };
@@ -322,22 +345,19 @@ function Register() {
     }
     
     // If username hasn't been checked yet, check it now
-    // if (trimmedUsername && usernameStatus.available === null) {
-    //   await checkUsernameImmediate(trimmedUsername);
-    //   // Wait a moment for state to update
-    //   setTimeout(() => {
-    //     if (usernameStatus.available === false) {
-    //       setToast({ 
-    //         message: "Username is already taken. Please choose another one.", 
-    //         type: "error" 
-    //       });
-    //     }
-    //   }, 100);
-    //   return;
-    // }
-
-    const isUserAvailable = await checkUsernameImmediate(trimmedUsername);
-    if (!isUserAvailable) return
+    if (trimmedUsername && usernameStatus.available === null) {
+      await checkUsernameImmediate(trimmedUsername);
+      // Wait a moment for state to update
+      setTimeout(() => {
+        if (usernameStatus.available === false) {
+          setToast({ 
+            message: "Username is already taken. Please choose another one.", 
+            type: "error" 
+          });
+        }
+      }, 100);
+      return;
+    }
 
     // Check if email is available
     if (emailStatus.available === false || emailStatus.checking) {
@@ -351,21 +371,19 @@ function Register() {
     }
     
     // If email hasn't been checked yet, check it now
-    // if (trimmedEmail && emailStatus.available === null) {
-    //   await checkEmailImmediate(trimmedEmail);
-    //   // Wait a moment for state to update
-    //   setTimeout(() => {
-    //     if (emailStatus.available === false) {
-    //       setToast({ 
-    //         message: "Email is already registered. Please use another email.", 
-    //         type: "error" 
-    //       });
-    //     }
-    //   }, 100);
-    //   return;
-    // }
-
-    
+    if (trimmedEmail && emailStatus.available === null) {
+      await checkEmailImmediate(trimmedEmail);
+      // Wait a moment for state to update
+      setTimeout(() => {
+        if (emailStatus.available === false) {
+          setToast({ 
+            message: "Email is already registered. Please use another email.", 
+            type: "error" 
+          });
+        }
+      }, 100);
+      return;
+    }
     // Check password validity using trimmed password
     const passwordRules = {
       minLength: trimmedPassword.length >= 8,
@@ -402,49 +420,71 @@ function Register() {
       length: 256
     },
     true,
-    ["wrapKey", "unwrapKey"]
+    [ "encrypt", "decrypt", "wrapKey", "unwrapKey"]
   );
   const vaultIv = window.crypto.getRandomValues(new Uint8Array(12));
   
   // Wrap the recovery key with the master key (encrypt it)
   const wrappedRecoveryKey = await window.crypto.subtle.wrapKey("raw", recoveryKey, masterKey, { name: "AES-GCM", iv: vaultIv });
-  
-  // Convert ArrayBuffer to Array for storage
-  const securityObject = { 
-    salt : Array.from(salt),
-    recoveryVault : Array.from(new Uint8Array(wrappedRecoveryKey)),
-    vaultIv : Array.from(vaultIv)
-  }
-  
+
+  // 5. EXPORT the key for the USER (The Backup File)
+  const exportedRawKey = await window.crypto.subtle.exportKey("raw", recoveryKey);
+
+// // 6. STORE the key in the browser's IndexedDB
+// const db = await openDB(DB_NAME, 2);
+// await db.put(STORE_NAME, exportedRawKey, 'recovery_key');
+  // 1. Create the full object for the DOWNLOAD (local)
+const securityDataForDownload = { 
+  salt: Array.from(salt),
+  recoveryVault: Array.from(new Uint8Array(wrappedRecoveryKey)),
+  vaultIv: Array.from(vaultIv),
+  rawKey: Array.from(new Uint8Array(exportedRawKey)) // Give this to user
+};
+
+  // 2. Create the stripped object for the DATABASE (server)
+const securityDataForServer = { 
+  salt: Array.from(salt),
+  recoveryVault: Array.from(new Uint8Array(wrappedRecoveryKey)),
+  vaultIv: Array.from(vaultIv)
+  // NOTICE: No rawKey here!
+};
+  // // Convert ArrayBuffer to Array for storage
+  // const securityObject = { 
+  //   salt : Array.from(salt),
+  //   recoveryVault : Array.from(new Uint8Array(wrappedRecoveryKey)),
+  //   vaultIv : Array.from(vaultIv)
+  // }
+  // setProfileData(prevData =>({...prevData, security:securityObject}));
     
 
     
+    setIsSubmitting(true);
+    setIsSubmitting(true);
+    setIsSubmitting(true);
+    setIsSubmitting(true);
+    setIsSubmitting(true);
     try {
       // Prepare registration data (use trimmed values, remove confirmPassword, keep security object)
       const registrationData = {
         username: trimmedUsername,
         email: trimmedEmail,
         password: trimmedPassword,
-        security: securityObject
+        security: securityDataForServer
       };
       console.log(registrationData);
       console.log("Security object:",registrationData.security);
-      const res = await axios.post(
-        `${getApiBaseURL()}/users/register`,
-        registrationData
-      );
+      const res = await axiosInstance.post("/users/register", registrationData);
       
-      setProfileData(prevData =>({...prevData, security:securityObject}));
       console.log(res.data.message);
       
       // Show recovery key download modal after successful registration
       // Use securityObject directly since state update is async
-      if (securityObject && securityObject.salt) {
-        // Store recovery data in sessionStorage for persistence on refresh
+      if (securityDataForDownload) {
         const recoveryDataToStore = {
-          email: profileData.email,
-          security: securityObject
+          email: trimmedEmail,
+          security: securityDataForDownload // This has the rawKey!
         };
+        
         sessionStorage.setItem('pendingRecoveryKey', JSON.stringify(recoveryDataToStore));
         setRecoveryData(recoveryDataToStore);
         
@@ -460,12 +500,25 @@ function Register() {
           navigate("/login");
         }, 2500);
       }
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
       
     } catch (err) {
       console.log(err);
-      setToast({ 
-        message: err.response?.data?.message || "Registration failed. Please try again.", 
-        type: "error" 
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      setIsSubmitting(false);
+      if (isSecurityBlockError(err)) {
+        return;
+      }
+      setToast({
+        message: err.response?.data?.message || "Registration failed. Please try again.",
+        type: "error",
       });
     }
   };
@@ -508,118 +561,213 @@ function Register() {
           <div className="h-px w-full bg-linear-to-r from-transparent via-cyan-500 to-transparent mt-3"></div>
 
           <form className="max-w-xl min-w-150 flex flex-col gap-3">
-            
-             
- {/* Username Field */}
-  <FormField
-    label="Username"
-    name="username"
-    icon={User}
-    placeholder="Enter the username"
-    value={profileData.username}
-    onChange={handleChange}
-    status={usernameStatus}
-  />
-  {/* Email Field */}
-  {/* Change the status prop to pass the object directly */}
-<FormField
-  label="Email Id"
-  name="email"
-  icon={MailIcon}
-  placeholder="Enter Email Id"
-  value={profileData.email}
-  onChange={handleChange}
-  status={emailStatus} // <--- Pass emailStatus directly
-  rightElement={
-    <div className="flex items-center">
-      {emailStatus.checking && (
-        <div className="w-5 h-5 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin" />
-      )}
-      {!emailStatus.checking && emailStatus.available && (
-        <CheckCircle className="text-green-400 w-5 h-5" />
-      )}
-      {!emailStatus.checking && emailStatus.available === false && (
-        <AlertCircle className="text-red-400 w-5 h-5" />
-      )}
-    </div>
-  }
-/>
-             
-  {/* Password Field */}
-            <FormField
-            label="Password"
-            name="password"
-            icon={Lock}
-            type={showPassword ? "text" : "password"}
-            placeholder="Enter the password"
-            value={profileData.password}
-            onChange={handleChange}
-            onFocus={handleFocus}
-            onBlur={() => setFocusPassword(false)}
-            rightElement={
-            <button type="button" onClick={() => setShowPassword(!showPassword)} className="text-slate-400 hover:text-white">
-                {showPassword ? <Eye size={20} /> : <EyeOff size={20} />}
-            </button>
-          }
-        />
+            <div className="relative group">
+              <label className={styles.labelBase}>Username</label>
+              <div className="relative">
+                <User className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 pointer-events-none" />
+                {profileData.username && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    {usernameStatus.checking ? (
+                      <div className="w-5 h-5 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
+                    ) : usernameStatus.available === true ? (
+                      <CheckCircle className="w-5 h-5 text-green-400" />
+                    ) : usernameStatus.available === false ? (
+                      <AlertCircle className="w-5 h-5 text-red-400" />
+                    ) : null}
+                  </div>
+                )}
+                <input
+                  className={`${styles.inputFieldWithRightIcon} ${
+                    usernameStatus.available === false 
+                      ? 'border-red-400 focus:border-red-400 focus:ring-red-400' 
+                      : usernameStatus.available === true 
+                      ? 'border-green-400 focus:border-green-400 focus:ring-green-400' 
+                      : ''
+                  }`}
+                  placeholder="Enter the username"
+                  name="username"
+                  value={profileData.username}
+                  onChange={handleChange}
+                />
+              </div>
+              {profileData.username && usernameStatus.message && (
+                <p className={`text-sm mt-1 ml-1 ${
+                  usernameStatus.available === true 
+                    ? 'text-green-400' 
+                    : usernameStatus.available === false 
+                    ? 'text-red-400' 
+                    : 'text-slate-400'
+                }`}>
+                  {usernameStatus.message}
+                </p>
+              )}
+            </div>
+            <div className="relative group">
+              <label className={styles.labelBase}>Email Id</label>
+              <div className="relative">
+                <MailIcon className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 pointer-events-none" />
+                {profileData.email && (
+                  <div className="absolute right-3 top-1/2 -translate-y-1/2">
+                    {emailStatus.checking ? (
+                      <div className="w-5 h-5 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin"></div>
+                    ) : emailStatus.available === true ? (
+                      <CheckCircle className="w-5 h-5 text-green-400" />
+                    ) : emailStatus.available === false ? (
+                      <AlertCircle className="w-5 h-5 text-red-400" />
+                    ) : null}
+                  </div>
+                )}
+                <input
+                  className={`${styles.inputFieldWithRightIcon} ${
+                    emailStatus.available === false 
+                      ? 'border-red-400 focus:border-red-400 focus:ring-red-400' 
+                      : emailStatus.available === true 
+                      ? 'border-green-400 focus:border-green-400 focus:ring-green-400' 
+                      : ''
+                  }`}
+                  placeholder="Enter Email Id"
+                  name="email"
+                  value={profileData.email}
+                  onChange={handleChange}
+                />
+              </div>
+              {profileData.email && emailStatus.message && (
+                <p className={`text-sm mt-1 ml-1 ${
+                  emailStatus.available === true 
+                    ? 'text-green-400' 
+                    : emailStatus.available === false 
+                    ? 'text-red-400' 
+                    : 'text-slate-400'
+                }`}>
+                  {emailStatus.message}
+                </p>
+              )}
+            </div>
+            <div className="relative group">
+              <label className={styles.labelBase}>Password</label>
+              <div className="relative">
+                <Lock className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 pointer-events-none" />
+                <button
+                  type="button"
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-300 hover:text-slate-200 cursor-pointer p-1"
+                  onClick={() => setShowPassword(!showPassword)}
+                >
+                  {showPassword ? <Eye className="w-6 h-6" /> : <EyeOff className="w-6 h-6" />}
+                </button>
+                <input
+                  className={`${styles.inputFieldWithRightIcon} hide-browser-password-icon`}
+                  placeholder="Enter the password"
+                  name="password"
+                  value={profileData.password}
+                  onChange={handleChange}
+                  onFocus={handleFocus}
+                  onBlur={()=>setFocusPassword(false)}
+                  type={showPassword ? "text" : "password"}
+                />
+              </div>
+              {profileData.password && strengthInfo && (
+                <div className="flex items-center gap-2 mt-2">
+                  <div className="flex-1 h-1.5 rounded-full bg-slate-700/80 overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all duration-300"
+                      style={{ width: strengthInfo.width, backgroundColor: strengthInfo.color }}
+                    />
+                  </div>
+                  <span
+                    className="text-sm font-semibold min-w-[5.5rem] text-right tabular-nums"
+                    style={{ color: strengthInfo.color }}
+                  >
+                    {strengthInfo.label}
+                  </span>
+                </div>
+              )}
+            </div>
             {focusPassword && profileData.password && (
-              <div className="flex flex-col w-full mb-5 mt-5 p-5 gap-2 bg-slate-900/20 backdrop-blur-sm rounded-md border border-slate-300">
-                <p className="text-red-400 font-medium text-[19px]">
+              <div className="flex flex-col w-full mb-5 mt-3 p-5 gap-2 bg-slate-900/40 backdrop-blur-sm rounded-md border border-slate-600">
+                <p className="text-slate-200 font-medium text-[17px] mb-1">
                   Password must contain:
                 </p>
                 <div className="grid grid-cols-2 gap-3">
-                <RuleItem
-                  fullfilled={passwordRules.minLength}
-                  text="Atleast 8 characters"
-                />
-                <RuleItem
-                  fullfilled={passwordRules.hasUpperCase}
-                  text="One uppercase letter (A-Z)"
-                />
-                <RuleItem
-                  fullfilled={passwordRules.hasLowerCase}
-                  text="One lowercase letter (a-z)"
-                />
-                <RuleItem
-                  fullfilled={passwordRules.hasNumber}
-                  text="One number (0-9)"
-                />
-                <RuleItem
-                  fullfilled={passwordRules.hasSpecialChar}
-                  text="One special character (!@#$%^&*)"
-                />
+                  <RuleItem
+                    fullfilled={passwordRules.minLength}
+                    text="At least 8 characters"
+                  />
+                  <RuleItem
+                    fullfilled={passwordRules.hasUpperCase}
+                    text="One uppercase letter (A-Z)"
+                  />
+                  <RuleItem
+                    fullfilled={passwordRules.hasLowerCase}
+                    text="One lowercase letter (a-z)"
+                  />
+                  <RuleItem
+                    fullfilled={passwordRules.hasNumber}
+                    text="One number (0-9)"
+                  />
+                  <RuleItem
+                    fullfilled={passwordRules.hasSpecialChar}
+                    text="One special character (!@#$%^&*)"
+                  />
                 </div>
               </div>
             )}
-            {/* Confirm Password Field */}
-            {/* Confirm Password Field - FIXED VERSION */}
-<FormField
-  label="Confirm Password"
-  name="confirmPassword"
-  icon={Lock}
-  type={showConfirmPassword ? "text" : "password"}
-  placeholder="Confirm the password"
-  value={profileData.confirmPassword}
-  onChange={handleChange}
-  status={{
-    isValid: confirmPasswordStatus.matches,
-    message: confirmPasswordStatus.message
-  }}
-  rightElement={
-    <button type="button" onClick={() => setShowConfirmPassword(!showConfirmPassword)} className="text-slate-400 hover:text-white">
-        {showConfirmPassword ? <Eye size={20} /> : <EyeOff size={20} />}
-    </button>
-  }
-/>
-              
-        
+            <div className="relative group">
+              <label className={styles.labelBase}>Confirm Password</label>
+              <div className="relative">
+                <Lock className="w-5 h-5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-blue-500 pointer-events-none" />
+                <button
+                  type="button"
+                  aria-label={showConfirmPassword ? "Hide password" : "Show password"}
+                  className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-300 hover:text-slate-200 cursor-pointer p-1"
+                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                >
+                  {showConfirmPassword ? <Eye className="w-6 h-6" /> : <EyeOff className="w-6 h-6" />}
+                </button>
+                <input
+                  className={`${styles.inputFieldWithRightIcon} hide-browser-password-icon ${
+                    confirmPasswordStatus.matches === false 
+                      ? 'border-red-400 focus:border-red-400 focus:ring-red-400' 
+                      : confirmPasswordStatus.matches === true 
+                      ? 'border-green-400 focus:border-green-400 focus:ring-green-400' 
+                      : ''
+                  }`}
+                  placeholder="Confirm you password"
+                  name="confirmPassword"
+                  value={profileData.confirmPassword}
+                  onChange={handleChange}
+                  type={showConfirmPassword ? "text" : "password"}
+                />
+              </div>
+              {profileData.confirmPassword && confirmPasswordStatus.message && (
+                <p className={`text-sm mt-1 ml-1 ${
+                  confirmPasswordStatus.matches === true 
+                    ? 'text-green-400' 
+                    : confirmPasswordStatus.matches === false 
+                    ? 'text-red-400' 
+                    : 'text-slate-400'
+                }`}>
+                  {confirmPasswordStatus.message}
+                </p>
+              )}
+            </div>
             <button
-              className="w-full h-14 rounded-md bg-linear-to-r from-blue-500 via-cyan-500 to-blue-500 mt-8 mb-4 text-white font-semibold text-[20px] p-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              className="w-full h-14 rounded-md bg-linear-to-r from-blue-500 via-cyan-500 to-blue-500 mt-8 mb-4 text-white font-semibold text-[20px] p-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
               type="submit"
               onClick={validateForm}
-              disabled={!isPasswordValid && focusPassword}
+              disabled={
+                isSubmitting ||
+                (Boolean(String(profileData.password || '').trim()) && !isPasswordValid)
+              }
             >
-              Sign up
+              {isSubmitting ? (
+                <>
+                  <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                  Creating Account..
+                </>
+              ) : (
+                "Sign up"
+              )}
             </button>
             <div className="flex justify-center gap-2 mb-2">
               <p className="text-slate-300 text-[18px]">

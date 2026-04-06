@@ -1,14 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import { FaArrowLeft } from "react-icons/fa";
-import axios from "axios";
-import { getApiBaseURL } from "../../../utils/axiosInstance";
+import axiosInstance from "../../../utils/axiosInstance";
+import { isSecurityBlockError } from "../../../utils/securityBlock";
 import { Mail } from "lucide-react";
 import { useLocation, useNavigate, Navigate } from "react-router-dom";
 import ModalContainer from "../../shared/ModalContainer";
 import Toast from "../../shared/Toast";
 import useAuthLoader from "../../hooks/useAuthLoader";
+import { deriveMasterKey } from "../../../utils/megaHelpers/deriveMasterKey";
+import { storeRecoveryKey } from "../../../utils/megaHelpers/dbStorage";
 
-function VerifyOtpStep({ email, flowType, onSuccess }) {
+function VerifyOtpStep({ email, flowType, password, onSuccess }) {
   const [otp, setOTP] = useState(["", "", "", "", "", ""]);
   const otpRefs = useRef([]);
   const [timeLeft, setTimeLeft] = useState(60);
@@ -43,17 +45,12 @@ function VerifyOtpStep({ email, flowType, onSuccess }) {
     loader.start(); // Start progress animation
 
     try {
-      const base = getApiBaseURL();
-      const endpoint =
-        flowType === "LOGIN" ? `${base}/users/verifyOTP` : `${base}/users/verifyForgotPasswordOTP`;
-      const res = await axios.post(
-        endpoint,
-        {
-          email:email,
-          otp: newotp,
-        },
-        { withCredentials: true }
-      );
+      const path =
+        flowType === "LOGIN" ? "/users/verifyOTP" : "/users/verifyForgotPasswordOTP";
+      const res = await axiosInstance.post(path, {
+        email: email,
+        otp: newotp,
+      });
 
       if(res.status == 200)
       {
@@ -61,42 +58,62 @@ function VerifyOtpStep({ email, flowType, onSuccess }) {
           if (flowType === "LOGIN" && res.data.token) {
             localStorage.setItem('accessToken', res.data.token);
           }
+
+          // Derive master key, unwrap recovery key, and store in IndexedDB (LOGIN flow only)
+          if (flowType === "LOGIN" && password && res.data.security) {
+            const security = res.data.security;
+            if (security.salt && security.recoveryVault && security.vaultIv) {
+              try {
+                const saltBuffer = new Uint8Array(security.salt);
+                const masterKey = await deriveMasterKey(password, saltBuffer);
+                const recoveryKey = await window.crypto.subtle.unwrapKey(
+                  "raw",
+                  new Uint8Array(security.recoveryVault),
+                  masterKey,
+                  { name: "AES-GCM", iv: new Uint8Array(security.vaultIv) },
+                  { name: "AES-GCM" },
+                  true,
+                  ["encrypt", "decrypt", "wrapKey", "unwrapKey"]
+                );
+                await storeRecoveryKey(recoveryKey);
+              } catch (err) {
+                console.error('Error deriving/storing recovery key after OTP:', err);
+                setToast({ message: "Login succeeded but vault key could not be stored. Try logging in again.", type: "error" });
+              }
+            }
+          }
           
           // Wait for progress bar to complete (minimum 2.5 seconds for animation)
-          // This ensures both spinner and progress bar are visible together
-          const minDelay = 2500; // 2.5 seconds minimum to show loading animation
+          const minDelay = 2500;
           
-          // Wait for minimum delay to ensure both spinner and progress bar are visible
           setTimeout(() => {
-            loader.stop(); // Complete progress animation (sets to 100% and hides after 100ms)
+            loader.stop();
             
-            // Small delay after progress completes to show full animation
             setTimeout(() => {
-              setIsVerified(true); // Mark as verified to hide back button for LOGIN flow
-              setIsVerifying(false); // Hide spinner
+              setIsVerified(true);
+              setIsVerifying(false);
               setToast({ message: "OTP verified successfully!", type: "success" });
               
-              // Wait a moment to show success toast before proceeding
               setTimeout(() => {
-                // Pass OTP to onSuccess callback for RESET flow
                 if(flowType === "RESET") {
                   onSuccess(newotp);
                 } else {
                   onSuccess();
                 }
               }, 1000);
-            }, 300); // Small delay after progress completes to show 100% state
+            }, 300);
           }, minDelay);
       }
 
       
     } catch (err) {
-      console.log(err)
-      loader.stop(); // Stop progress on error
-      setIsVerifying(false); // Hide spinner on error
-      setToast({ 
-        message: err.response?.data?.message || "Invalid or expired OTP", 
-        type: "error" 
+      console.log(err);
+      loader.stop();
+      setIsVerifying(false);
+      if (isSecurityBlockError(err)) return;
+      setToast({
+        message: err.response?.data?.message || "Invalid or expired OTP",
+        type: "error",
       });
     }
   };
@@ -138,13 +155,13 @@ function VerifyOtpStep({ email, flowType, onSuccess }) {
     setTimeLeft(60);
     setCanResend(false);
     try {
-      const res = await axios.post(
-        `${getApiBaseURL()}/users/resendOTP`,
-        { email: email.email || email }
-      );
+      const res = await axiosInstance.post("/users/resendOTP", {
+        email: email.email || email,
+      });
       alert(res.data.message);
     } catch (err) {
       console.log(err.response?.data?.message);
+      if (isSecurityBlockError(err)) return;
       alert(err.response?.data?.message || "Failed to resend OTP");
     }
   };

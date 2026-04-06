@@ -3,8 +3,9 @@ import { loginStyles as styles } from "../../styles/tailwindClasses";
 import Navbar from "../shared/Navbar";
 import useAuthLoader from "../hooks/useAuthLoader";
 import {useNavigate} from "react-router-dom";
-import { deriveAndStoreMasterKey } from "../../utils/megaHelpers/dbStorage";
+import { deriveMasterKey } from "../../utils/megaHelpers/deriveMasterKey";
 import { useGmailValidation } from "../hooks/useEmailVaildation";
+import { storeRecoveryKey } from "../../utils/megaHelpers/dbStorage";
 import {
   Mail,
   Lock,
@@ -18,8 +19,11 @@ import {
 import { useHashRoute } from "../hooks/useHashRoute";
 
 import { FaArrowRight } from "react-icons/fa";
-import axios from "axios";
-import { getApiBaseURL } from "../../utils/axiosInstance";
+import axiosInstance from "../../utils/axiosInstance";
+import {
+  DIGIVAULT_SECURITY_ALERT_DISMISSED,
+  isSecurityBlockError,
+} from "../../utils/securityBlock";
 import Toast from "../shared/Toast";
 
 
@@ -40,8 +44,18 @@ function Login({ onLoginSuccess }) {
   const navigate = useNavigate();
   const { isValid: isEmailValid, error: emailError } = useGmailValidation(formData.email);
 
+  useEffect(() => {
+    const onSecurityDismiss = () => {
+      setFormData({ email: "", password: "" });
+      setToast(null);
+      setError("");
+      setShowPassword(false);
+    };
+    window.addEventListener(DIGIVAULT_SECURITY_ALERT_DISMISSED, onSecurityDismiss);
+    return () =>
+      window.removeEventListener(DIGIVAULT_SECURITY_ALERT_DISMISSED, onSecurityDismiss);
+  }, []);
 
- 
 const handleChange = (e) => {
     const { name, value } = e.target;
     setFormData((prevData) => ({
@@ -91,64 +105,83 @@ const handleChange = (e) => {
     }
     try {
       loader.start();
-      const res = await axios.post(
-        `${getApiBaseURL()}/users/login`,
-        formData,
-        { withCredentials: true }
-      );
+      const res = await axiosInstance.post("/users/login", formData);
 
       if (res.status === 200) {
-        // Check if OTP is required
-        // If requireOTP is explicitly false, skip OTP; otherwise require it
-        if (res.data.requireOTP === false && res.data.token) {
-          // Valid refresh token exists - skip OTP and go directly to filemanager
-          // Store access token if needed
-          // Check if the salt is recieved from server
-          if (!res.data.salt) {
-          throw new Error("Security data (salt) is missing from server response.");
+        // CASE 1: OTP is NOT required (Direct Login)
+        if (res.data.requireOTP === false) {
+          
+          // 1. Validation: Ensure security data exists
+          const security = res.data.security;
+          if (!security || !security.salt || !security.recoveryVault || !security.vaultIv) {
+            throw new Error("Missing security vault data from server.");
           }
+
           if (res.data.token) {
-            // You can store token in localStorage or context if needed
             localStorage.setItem('accessToken', res.data.token);
           }
-          const saltBuffer = new Uint8Array(res.data.salt);
-          try{
-              await deriveAndStoreMasterKey(formData.password, saltBuffer)
-              console.log('Master key stored successfully');
-               setToast({ message: "Login successful!", type: "success" });
-                setTimeout(() => {
-                    navigate('/vault', { replace: true });
-                }, 1000);
-          }
-          
-          catch(error){
-              console.error('Error storing master key:', error);
-              setToast({ message: "Failed to store master key", type: "error" });
-          }
-            
-        
-         
-        } else {
-          // OTP required - proceed to OTP verification step
-          loader.stop();
 
-          setTimeout(() => { // 2. Give the progress bar 100ms to hit 100% and vanish
-              onLoginSuccess(formData.email);
+          try {
+            // 2. Derive Master Key
+            const saltBuffer = new Uint8Array(security.salt);
+            const masterKey = await deriveMasterKey(formData.password, saltBuffer);
+
+            // 3. UNWRAP the Recovery Key (Verification Handshake)
+            const recoveryKey = await window.crypto.subtle.unwrapKey(
+              "raw",
+              new Uint8Array(security.recoveryVault),
+              masterKey,
+              { name: "AES-GCM", iv: new Uint8Array(security.vaultIv) },
+              { name: "AES-GCM" },
+              true, // extractable: required to export raw key for new recovery certificate after password change
+              ["encrypt", "decrypt", "wrapKey", "unwrapKey"]
+            );
+
+           // 4. SECURELY STORE the key in IndexedDB
+           try {
+              await storeRecoveryKey(recoveryKey);
+            console.log("Recovery key stored successfully");
+          } catch (storeError) {
+            console.error('Error storing recovery key:', storeError);
+            setToast({ message: "Failed to store recovery key. Vault may not be accessible.", type: "error" });
+          }
+            console.log("Vault Unlocked Successfully");
+            
+            setToast({ message: "Login successful! Vault Unlocked.", type: "success" });
+            
+            setTimeout(() => {
+              navigate('/vault', { replace: true });
+            }, 1000);
+
+          } catch (cryptoError) {
+            console.error('Crypto error:', cryptoError);
+            setToast({ message: "Decryption failed. Please check your password.", type: "error" });
+          }
+
+        } else {
+          // CASE 2: OTP IS required
+          loader.stop();
+          setTimeout(() => {
+            onLoginSuccess({ email: formData.email, password: formData.password });
           }, 20);
         }
       } else {
         setToast({ message: "Invalid Credentials", type: "error" });
       }
     } catch (err) {
-      console.log(err);
-      setToast({ 
-        message: err.response?.data?.message || "Login failed. Please try again.", 
-        type: "error" 
+      console.error(err);
+      if (isSecurityBlockError(err)) {
+        return;
+      }
+      setToast({
+        message: err.response?.data?.message || "Login failed. Please try again.",
+        type: "error",
       });
     } finally {
       loader.stop();
     }
   };
+  
   return (
     <>
       {toast && (

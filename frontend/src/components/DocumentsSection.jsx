@@ -1,7 +1,8 @@
 import React from 'react'
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import SectionHeader from './shared/SectionHeader'
 import { FileText, X, CheckCircle2 } from 'lucide-react'
+import { useSearch } from '../context/SearchContext'
 import { createPortal } from 'react-dom'
 import UploadFileModal from './shared/UploadFileModal'
 import CreateFolderModel from './shared/CreateFolderModel'
@@ -10,11 +11,16 @@ import FilesList from './shared/FilesList'
 import EmptyFolderState from './shared/EmptyFolderState'
 import EmptyFileState from './shared/EmptyFileState'
 import FolderListSkeleton from './shared/FolderListSkeleton'
+import FolderNavBar from './shared/FolderNavBar'
 import { getFolders, deleteFolder } from '../utils/folderApi'
 import { getFiles, deleteFile } from '../utils/fileApi'
 import DeleteToast from './shared/DeleteToast'
+import EditFileNameModal from './shared/EditFileNameModal'
+import { useUploadSession, UPLOAD_ONE_AT_A_TIME_MESSAGE } from '../context/UploadSessionContext'
+import { normalizeSectionType } from '../utils/sectionTypeHelper'
 
 function DocumentsSection() {
+  const { searchQuery } = useSearch()
   const [isCreateFolderModelActive, setIsCreateFolderModelActive] = useState(false)
   const [isUploadFileModalActive, setIsUploadFileModalActive] = useState(false)
   const [folders, setFolders] = useState([])
@@ -22,32 +28,49 @@ function DocumentsSection() {
   const [files, setFiles] = useState([])
   const [isLoadingFiles, setIsLoadingFiles] = useState(true) // Start with true for instant display
   const [deletingFolderId, setDeletingFolderId] = useState(null) // Track which folder is being deleted
-  const [uploadingFiles, setUploadingFiles] = useState([]) // Track files being uploaded
-  const [showUploadNotification, setShowUploadNotification] = useState(false)
   const [successToast, setSuccessToast] = useState(null) // Success toast state
   const [deleteToast, setDeleteToast] = useState(null) // Delete toast state
   const [pendingDelete, setPendingDelete] = useState(null) // Track pending file deletion
+  const [editingFile, setEditingFile] = useState(null) // File being edited (name)
+  const [editingFolder, setEditingFolder] = useState(null)
+  const [folderPath, setFolderPath] = useState([]) // Current folder path: [] = root, [f1, f2] = inside f1/f2
   const sectionRef = useRef(null)
+  const { getUploadRowForSection, isGlobalUploading, showUploadToast } = useUploadSession()
+  const displayUploadingFiles = useMemo(() => {
+    const row = getUploadRowForSection('Documents')
+    return row ? [row] : []
+  }, [getUploadRowForSection])
+
+  const openUploadModal = useCallback(() => {
+    if (isGlobalUploading) {
+      showUploadToast(UPLOAD_ONE_AT_A_TIME_MESSAGE, 'error')
+      return
+    }
+    setIsUploadFileModalActive(true)
+  }, [isGlobalUploading, showUploadToast])
+
+  const getUploadParentPath = useCallback(() => {
+    if (!folderPath.length) return '';
+    const currentFolder = folderPath[folderPath.length - 1];
+    const remotePath = String(currentFolder?.remotePath || '').replace(/\\/g, '/');
+    const parts = remotePath.split('/').filter(Boolean);
+    // remotePath shape: /u_<uuid>/Documents[/nested/...]
+    if (parts.length <= 2) return '';
+    return parts.slice(2).join('/');
+  }, [folderPath]);
   
-  // Fetch folders from API
-  const fetchFolders = useCallback(async () => {
+  // Fetch folders from API (root when parentId is null, or children of parentId when inside a folder)
+  const fetchFolders = useCallback(async (parentId = null) => {
     setIsLoadingFolders(true);
-    
     try {
-      console.log('Fetching folders from server...');
-      const response = await getFolders('document');
-      console.log('Folders API response:', response);
-      
+      const response = await getFolders('document', parentId ?? undefined);
       if (response && response.folders) {
-        console.log('Setting folders:', response.folders);
         setFolders(response.folders);
       } else {
-        console.warn('No folders in response:', response);
         setFolders([]);
       }
     } catch (error) {
       console.error('Error fetching folders:', error);
-      console.error('Error details:', error.response?.data || error.message);
       setFolders([]);
     } finally {
       setIsLoadingFolders(false);
@@ -91,13 +114,17 @@ function DocumentsSection() {
     }
   }, []);
 
-  // Fetch folders and files on component mount - set loading immediately
+  // Fetch files once on mount and when cache updates (files are filtered below by current folder)
   useEffect(() => {
-    setIsLoadingFolders(true);
     setIsLoadingFiles(true);
-    fetchFolders();
     fetchFiles();
-  }, [fetchFolders, fetchFiles]);
+  }, [fetchFiles]);
+
+  // Fetch folders for current path: root when folderPath is empty, else children of current folder
+  useEffect(() => {
+    const parentId = folderPath.length > 0 ? folderPath[folderPath.length - 1]._id : null;
+    fetchFolders(parentId);
+  }, [folderPath, fetchFolders]);
 
   // Auto-reload file list periodically so it stays in sync (e.g. after changes from another tab or cache updates)
   const FILE_LIST_POLL_INTERVAL_MS = 30000; // 30 seconds
@@ -115,24 +142,55 @@ function DocumentsSection() {
     return () => window.removeEventListener('files:cache-updated', onCacheUpdated);
   }, [fetchFiles]);
 
+  useEffect(() => {
+    const onFinished = (e) => {
+      const st = e.detail?.sectionType
+      if (normalizeSectionType(st) !== 'Documents') return
+      setSuccessToast({
+        fileName: e.detail?.name || 'File',
+        message: 'Upload complete'
+      })
+      setTimeout(() => setSuccessToast(null), 5000)
+      fetchFiles()
+    }
+    window.addEventListener('vault-upload-finished', onFinished)
+    return () => window.removeEventListener('vault-upload-finished', onFinished)
+  }, [fetchFiles])
+
   // Handle folder creation success
   const handleFolderCreated = useCallback((newFolder) => {
-    console.log('Folder created, adding to list:', newFolder);
-    // Add new folder to the list
     setFolders(prevFolders => [newFolder, ...prevFolders]);
-    // Close modal
     setIsCreateFolderModelActive(false);
-    // Refresh to ensure consistency
-    setTimeout(() => {
-      fetchFolders();
-    }, 500);
-  }, [fetchFolders]);
+    const parentId = folderPath.length > 0 ? folderPath[folderPath.length - 1]._id : null;
+    setTimeout(() => fetchFolders(parentId), 500);
+  }, [fetchFolders, folderPath]);
 
-  // Handle folder click (for future navigation)
+  // Files to show: at Documents root = only files at section root (not in any folder); inside folder = only files in that folder; else empty
+  const displayedFiles = useMemo(() => {
+    if (folderPath.length === 0) {
+      // Documents root: show only files whose remotePath is directly under section (e.g. /u_xxx/Documents/file.pdf) — 3 segments
+      const segments = (path) => (path || '').split('/').filter(Boolean);
+      return files.filter((f) => segments(f.remotePath).length === 3);
+    }
+    const currentFolder = folderPath[folderPath.length - 1];
+    const folderPrefix = (currentFolder.remotePath || '').replace(/\/+$/, '') + '/';
+    return files.filter((f) => {
+      const rp = f.remotePath || '';
+      if (!rp.startsWith(folderPrefix)) return false;
+      const after = rp.slice(folderPrefix.length);
+      return after !== '' && !after.includes('/');
+    });
+  }, [files, folderPath]);
+
+  // Handle folder click: navigate into folder (add to path)
   const handleFolderClick = useCallback((folder) => {
-    console.log('Folder clicked:', folder);
-    // TODO: Navigate to folder or show folder contents
-  }, []);
+    setFolderPath((prev) => [...prev, folder])
+  }, [])
+
+  // Handle folder navigation from FolderNavBar (back/forward/crumb/dropdown)
+  const handleFolderNavigate = useCallback((newPath) => {
+    setFolderPath(Array.isArray(newPath) ? newPath : [])
+  }, [])
 
   // Handle folder deletion
   const handleFolderDelete = useCallback(async (folder) => {
@@ -147,90 +205,52 @@ function DocumentsSection() {
     setDeletingFolderId(folder._id);
 
     try {
-      // Delete from backend (which deletes from MEGA and DB; backend invalidates file cache)
       await deleteFolder(folder._id);
-      await fetchFolders();
-      await fetchFiles(); // Reload file list so it reflects cache invalidation
+      const pid = folderPath.length > 0 ? folderPath[folderPath.length - 1]._id : null;
+      await fetchFolders(pid ?? undefined);
+      await fetchFiles();
       console.log(`Folder "${folder.name}" deleted successfully from MEGA and database`);
     } catch (error) {
       console.error('Error deleting folder:', error);
       const errorMessage = error.response?.data?.message || error.message || 'Failed to delete folder. Please try again.';
       alert(`Error: ${errorMessage}`);
     } finally {
-      // Clear loading state
       setDeletingFolderId(null);
     }
-  }, [fetchFolders, fetchFiles]);
+  }, [fetchFolders, fetchFiles, folderPath]);
 
-  // Handle folder edit (placeholder for future implementation)
   const handleFolderEdit = useCallback((folder) => {
-    console.log('Edit folder:', folder);
-    // TODO: Implement folder editing
+    setEditingFolder(folder);
   }, []);
 
-  // Handle upload start - add to uploading list and close modal
-  const handleUploadStart = useCallback((uploadInfo) => {
-    console.log('Upload started:', uploadInfo);
-    
-    // Add to uploading files list
-    setUploadingFiles(prev => {
-      const exists = prev.find(u => u.id === uploadInfo.id);
-      if (exists) {
-        // Update existing upload
-        return prev.map(u => u.id === uploadInfo.id ? uploadInfo : u);
-      }
-      // Add new upload
-      return [...prev, uploadInfo];
-    });
-    
-    // Show notification
-    setShowUploadNotification(true);
-    setTimeout(() => setShowUploadNotification(false), 4000);
-    
-    // Close modal
-    setIsUploadFileModalActive(false);
-    
-    // If upload is complete, show success toast and refresh files list
-    if (uploadInfo.status === 'success') {
-      // Show success toast
-      setSuccessToast({
-        fileName: uploadInfo.name,
-        message: 'File uploaded successfully!'
-      });
-      
-      // Auto-hide toast after 4 seconds
-      setTimeout(() => {
-        setSuccessToast(null);
-      }, 4000);
-      
-      setTimeout(() => {
-        setUploadingFiles(prev => prev.filter(u => u.id !== uploadInfo.id));
-        // Refresh files list
-        fetchFiles();
-      }, 2000);
-    } else if (uploadInfo.status === 'error') {
-      // Remove from uploading list after showing error
-      setTimeout(() => {
-        setUploadingFiles(prev => prev.filter(u => u.id !== uploadInfo.id));
-      }, 5000);
-    }
-  }, [fetchFiles]);
+  const handleRenameModalClose = useCallback(() => {
+    setEditingFile(null);
+    setEditingFolder(null);
+  }, []);
 
-  // Handle file upload success - remove from uploading list, show toast, refresh files
-  const handleUploadSuccess = useCallback((data) => {
-    console.log('File uploaded successfully, refreshing files list:', data);
-    const fileName = data?.name || 'File';
-    setUploadingFiles(prev => prev.filter(u => u.name !== fileName));
-    setSuccessToast({
-      fileName,
-      message: 'File uploaded successfully!'
-    });
-    setTimeout(() => setSuccessToast(null), 4000);
-    // Refetch immediately and again after a short delay so new file appears (avoids cache/timing)
-    fetchFiles();
-    setTimeout(() => fetchFiles(), 800);
-    setTimeout(() => fetchFiles(), 2000);
-  }, [fetchFiles]);
+  const handleRenameSuccess = useCallback(
+    (updated) => {
+      setEditingFile(null);
+      setEditingFolder(null);
+      if (updated && updated.sectionType && updated._id) {
+        setFolderPath((prev) =>
+          prev.map((p) =>
+            p._id === updated._id ? { ...p, name: updated.name, remotePath: updated.remotePath } : p
+          )
+        );
+      }
+      const pid = folderPath.length > 0 ? folderPath[folderPath.length - 1]._id : null;
+      fetchFolders(pid ?? undefined);
+      fetchFiles();
+    },
+    [folderPath, fetchFolders, fetchFiles]
+  );
+
+  const handleUploadSuccess = useCallback(() => {
+    fetchFiles()
+    setTimeout(() => fetchFiles(), 800)
+    setTimeout(() => fetchFiles(), 2000)
+  }, [fetchFiles])
 
   // Handle file deletion
   const handleFileDelete = useCallback((file) => {
@@ -281,11 +301,23 @@ function DocumentsSection() {
       <SectionHeader 
         icon={FileText} 
         title="Documents" 
-        fileCount={files.length} 
+        fileCount={displayedFiles.length} 
         folderCount={folders.length} 
+        gradient="linear-gradient(135deg, #1565C0, #3B9EFF)"
+        glow="rgba(59,158,255,0.4)"
         onNewFolderClick={() => setIsCreateFolderModelActive(true)} 
-        onUploadFileClick={() => setIsUploadFileModalActive(true)}
+        onUploadFileClick={openUploadModal}
       />
+
+      {/* Smart folder navigation: breadcrumbs, back/forward, sibling dropdown, path pill */}
+      <div className="mb-6">
+        <FolderNavBar
+          sectionName="Documents"
+          path={folderPath}
+          siblings={folders}
+          onNavigate={handleFolderNavigate}
+        />
+      </div>
       
         <div className='flex flex-col'>
         {/* Folders Section - Always visible */}
@@ -302,11 +334,12 @@ function DocumentsSection() {
               onFolderEdit={handleFolderEdit}
               onFolderDelete={handleFolderDelete}
               deletingFolderId={deletingFolderId}
+              searchQuery={searchQuery}
             />
           </div>
         ) : (
-          <EmptyFolderState />
-        )}
+          <EmptyFolderState onCreateFolder={() => setIsCreateFolderModelActive(true)} />
+         )} 
         
         {/* Files Section - Always visible */}
         <h2 className='text-white text-[28px] font-medium mt-10'>Files Section</h2>
@@ -314,56 +347,48 @@ function DocumentsSection() {
         {/* Files Container */}
         {isLoadingFiles ? (
           <FolderListSkeleton count={3} />
-        ) : (files.length > 0 || uploadingFiles.length > 0) ? (
+        ) : (displayedFiles.length > 0 || displayUploadingFiles.length > 0) ? (
           <div className='bg-slate-800/30 rounded-lg border border-slate-700/50 mt-6'>
-            <FilesList 
-              files={files} 
-              uploadingFiles={uploadingFiles}
+<FilesList
+              files={displayedFiles}
+              uploadingFiles={displayUploadingFiles}
               onFileDelete={handleFileDelete}
+              onFileEdit={(file) => setEditingFile(file)}
+              onDownloadSuccess={(fileName) => {
+                setSuccessToast({ fileName, message: 'Downloaded successfully!' });
+                setTimeout(() => setSuccessToast(null), 4000);
+              }}
+              searchQuery={searchQuery}
             />
           </div>
         ) : (
-          <EmptyFileState />
-        )}
+          <EmptyFileState onUploadClick={openUploadModal} />
+         )} 
       </div>
       
+      <EditFileNameModal
+        file={editingFile}
+        folder={editingFolder}
+        isOpen={Boolean(editingFile || editingFolder)}
+        onClose={handleRenameModalClose}
+        onSuccess={handleRenameSuccess}
+      />
       <CreateFolderModel 
         isActive={isCreateFolderModelActive} 
         onClose={() => setIsCreateFolderModelActive(false)}
         containerRef={sectionRef}
         sectionType="document"
+        parentId={folderPath.length > 0 ? folderPath[folderPath.length - 1]._id : null}
         onFolderCreated={handleFolderCreated}
       />
       <UploadFileModal
         isOpen={isUploadFileModalActive}
         onClose={() => setIsUploadFileModalActive(false)}
         onUploadSuccess={handleUploadSuccess}
-        onUploadStart={handleUploadStart}
         containerRef={sectionRef}
+        sectionType="document"
+        parentPath={getUploadParentPath()}
       />
-      
-      {/* Upload Started Notification */}
-      {showUploadNotification && (
-        <div className="fixed bottom-6 right-6 z-[10000] bg-[#1a2332] border border-[#2dd4bf] rounded-xl p-4 shadow-2xl animate-upload-slideIn max-w-sm">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-[#2dd4bf] rounded-lg flex items-center justify-center flex-shrink-0">
-              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" className="w-5 h-5 text-[#0f1419]">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"/>
-              </svg>
-            </div>
-            <div className="flex-1">
-              <p className="text-white font-semibold text-sm">Upload Started</p>
-              <p className="text-[#94a3b8] text-xs mt-1">File upload is continuing in the background. Check the file list for progress.</p>
-            </div>
-            <button 
-              onClick={() => setShowUploadNotification(false)}
-              className="text-[#94a3b8] hover:text-white transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Success Toast - Top Centered */}
       {successToast && createPortal(
@@ -374,7 +399,7 @@ function DocumentsSection() {
                 <span className="truncate block" title={successToast.fileName}>
                   {successToast.fileName}
                 </span>
-                <span className="text-sm text-[#94a3b8]"> uploaded successfully!</span>
+                <span className="text-sm text-[#94a3b8]"> – {successToast.message || 'Upload complete'}</span>
               </p>
               <CheckCircle2 className="w-6 h-6 text-[#48bb78] flex-shrink-0" strokeWidth={2.5} />
               <button 

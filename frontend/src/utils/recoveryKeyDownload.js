@@ -1,13 +1,8 @@
 /**
  * Recovery Key Download Utility
- * Handles downloading recovery key file with save location option
+ * Handles professional formatting and secure file saving.
  */
 
-/**
- * Converts array of numbers to hex string
- * @param {Array<number>} array - Array of numbers
- * @returns {string} - Hex string
- */
 const arrayToHex = (array) => {
     return Array.from(array)
         .map(num => num.toString(16).padStart(2, '0'))
@@ -15,78 +10,58 @@ const arrayToHex = (array) => {
 };
 
 /**
- * Converts hex string to array of numbers
- * @param {string} hex - Hex string
- * @returns {Array<number>} - Array of numbers
+ * Generates professional recovery key file content
  */
-const hexToArray = (hex) => {
-    const result = [];
-    for (let i = 0; i < hex.length; i += 2) {
-        result.push(parseInt(hex.substr(i, 2), 16));
-    }
-    return result;
-};
-
-/**
- * Generates recovery key file content
- * @param {Object} recoveryData - Recovery key data object
- * @param {string} userEmail - User's email
- * @returns {string} - Formatted file content
- */
-export const generateRecoveryKeyFile = (recoveryData, userEmail) => {
+export const generateRecoveryKeyFile = (security, userEmail) => {
     const timestamp = new Date().toISOString();
     const formattedDate = new Date(timestamp).toLocaleString();
     
-    const fileContent = `========================================
-DigiVault Recovery Key
-========================================
+    const rawKeyBytes = new Uint8Array(security.rawKey);
+    const recoveryKeyBase64 = btoa(String.fromCharCode(...rawKeyBytes));
+    
+    return `===========================================================
+DIGIVAULT - SECURE RECOVERY CERTIFICATE
+===========================================================
 
 Account Email: ${userEmail}
-Generated: ${formattedDate}
+Issued On:     ${formattedDate}
 
-IMPORTANT: Keep this file secure!
-This recovery key is required to recover your encrypted files.
+IMPORTANT: Keep this file in a safe, offline location.
+If you lose your password AND this key, your data is 
+PERMANENTLY UNRECOVERABLE.
 
-========================================
-Recovery Key Data:
-========================================
+===========================================================
+1. MASTER RECOVERY KEY (Base64)
+===========================================================
+KEY: ${recoveryKeyBase64}
 
-Salt: ${arrayToHex(recoveryData.salt)}
-Recovery Vault: ${arrayToHex(recoveryData.recoveryVault)}
-Vault IV: ${arrayToHex(recoveryData.vaultIv)}
+===========================================================
+2. TECHNICAL ENCRYPTION METADATA (Hex)
+===========================================================
+Salt:           ${arrayToHex(security.salt)}
+Recovery Vault: ${arrayToHex(security.recoveryVault)}
+Vault IV:       ${arrayToHex(security.vaultIv)}
 
-========================================
-Security Instructions:
-========================================
+===========================================================
+3. MACHINE READABLE DATA (JSON)
+===========================================================
+${JSON.stringify({
+    account: userEmail,
+    timestamp: timestamp,
+    security: security,
+    format: "DigiVault_v1"
+}, null, 2)}
 
-1. Store this file in a secure location
-2. Do not share this file with anyone
-3. Keep a backup in a safe place
-4. If you lose this key, you cannot recover your files
-
-========================================
-File Format: JSON
-========================================
-
-${JSON.stringify(recoveryData, null, 2)}
-
-========================================
-End of Recovery Key
-========================================`;
-
-    return fileContent;
+===========================================================
+END OF RECOVERY CERTIFICATE
+===========================================================`;
 };
 
 /**
- * Downloads a file using File System Access API (if supported) or fallback to regular download
- * @param {string} content - File content
- * @param {string} filename - File name
- * @param {string} mimeType - MIME type (default: text/plain)
- * @returns {Promise<boolean>} - Returns true if download was successful
+ * Robust Save Utility (Handles File System API + Legacy Fallback)
  */
 export const downloadFileWithSaveDialog = async (content, filename, mimeType = 'text/plain') => {
     try {
-        // Check if File System Access API is supported (Chrome, Edge)
         if ('showSaveFilePicker' in window) {
             try {
                 const fileHandle = await window.showSaveFilePicker({
@@ -96,34 +71,25 @@ export const downloadFileWithSaveDialog = async (content, filename, mimeType = '
                         accept: { 'text/plain': ['.txt'] }
                     }]
                 });
-
                 const writable = await fileHandle.createWritable();
                 await writable.write(content);
                 await writable.close();
-                
                 return true;
             } catch (err) {
-                // User cancelled the save dialog
-                if (err.name === 'AbortError') {
-                    return false;
-                }
-                // Fallback to regular download if File System API fails
-                console.warn('File System Access API failed, using fallback:', err);
+                if (err.name === 'AbortError') return false;
+                console.warn('File System Access API failed, using fallback.');
             }
         }
 
-        // Fallback: Regular download (triggers browser's save dialog)
+        // Fallback
         const blob = new Blob([content], { type: mimeType });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
         link.download = filename;
-        link.style.display = 'none';
-        
         document.body.appendChild(link);
         link.click();
         
-        // Cleanup
         setTimeout(() => {
             document.body.removeChild(link);
             URL.revokeObjectURL(url);
@@ -137,16 +103,83 @@ export const downloadFileWithSaveDialog = async (content, filename, mimeType = '
 };
 
 /**
- * Downloads recovery key file
- * @param {Object} recoveryData - Recovery key data
- * @param {string} userEmail - User's email
- * @returns {Promise<boolean>} - Returns true if download was successful
+ * Generates and downloads the updated recovery key certificate (e.g. after password reset).
+ * Uses the same Master Recovery Key (rawKeyBytes) with updated salt/recoveryVault/vaultIv metadata.
+ * @param {string} email - User's account email
+ * @param {Uint8Array|ArrayLike<number>} rawKeyBytes - The 256-bit raw recovery key (unchanged)
+ * @param {{ salt: ArrayLike<number>, recoveryVault: ArrayLike<number>, vaultIv: ArrayLike<number> }} security - Updated encryption metadata (no rawKey)
  */
-export const downloadRecoveryKey = async (recoveryData, userEmail) => {
-    const fileContent = generateRecoveryKeyFile(recoveryData, userEmail);
-    const filename = `DigiVault_RecoveryKey_${userEmail.replace('@', '_at_')}_${Date.now()}.txt`;
-    
-    return await downloadFileWithSaveDialog(fileContent, filename, 'text/plain');
+export const downloadUpdatedCertificate = (email, rawKeyBytes, security) => {
+  const toHex = (arr) => Array.from(arr).map(b => b.toString(16).padStart(2, '0')).join('');
+  const bytes = new Uint8Array(rawKeyBytes);
+  const base64Key = btoa(String.fromCharCode(...bytes));
+
+  const certificateContent = `===========================================================
+DIGIVAULT - UPDATED SECURE RECOVERY CERTIFICATE
+===========================================================
+Account Email: ${email}
+Updated On:    ${new Date().toLocaleString()}
+
+IMPORTANT: This is your updated certificate following a password reset.
+The Master Recovery Key remains the same, but the metadata has been updated.
+===========================================================
+1. MASTER RECOVERY KEY (Base64)
+===========================================================
+KEY: ${base64Key}
+
+===========================================================
+2. TECHNICAL ENCRYPTION METADATA (Hex)
+===========================================================
+Salt:           ${toHex(security.salt)}
+Recovery Vault: ${toHex(security.recoveryVault)}
+Vault IV:       ${toHex(security.vaultIv)}
+
+===========================================================
+3. MACHINE READABLE DATA (JSON)
+===========================================================
+${JSON.stringify({
+  account: email,
+  timestamp: new Date().toISOString(),
+  security: {
+    rawKey: Array.from(bytes),
+    salt: Array.from(security.salt),
+    recoveryVault: Array.from(security.recoveryVault),
+    vaultIv: Array.from(security.vaultIv)
+  },
+  format: "DigiVault_Updated_v1"
+}, null, 2)}
+`;
+
+  const blob = new Blob([certificateContent], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `DigiVault_RecoveryKey_${email}_${Date.now()}.txt`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 };
 
+/**
+ * Triggers the professional Recovery Key download
+ */
+export const downloadRecoveryKey = async (security, email) => {
+  try {
+    if (!security || !security.rawKey) {
+      console.error('Recovery key download: security or rawKey missing');
+      return false;
+    }
 
+    // Use the formatter to create the text content
+    const fileContent = generateRecoveryKeyFile(security, email);
+    const randomNo = Date.now();
+    const filename = `DigiVault_RecoveryKey_${email}_${randomNo}.txt`;
+
+    // Execute the download using the specialized utility
+    return await downloadFileWithSaveDialog(fileContent, filename);
+  } catch (error) {
+    console.error("Recovery key download failed:", error);
+    return false;
+  }
+};

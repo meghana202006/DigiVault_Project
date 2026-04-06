@@ -11,8 +11,7 @@ const folderSchema = new mongoose.Schema({
     name:{
         type: String,
         required: true,
-        trim: true,
-        lowercase: true
+        trim: true
     },
     sectionType:{
         type: String,
@@ -34,6 +33,17 @@ const folderSchema = new mongoose.Schema({
     remotePath:{
         type:String,
         required:true
+    },
+    originalPath: {
+        type: String
+    },
+    isTrashed: {
+        type: Boolean,
+        default: false,
+        index: true
+    },
+    deletedAt: {
+        type: Date
     },
     createdAt:{
         type: Date,

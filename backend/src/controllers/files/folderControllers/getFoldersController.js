@@ -4,7 +4,7 @@ const { normalizeSectionType } = require('../../../utils/sectionTypeHelper');
 
 const getFolders = async (req, res) => {
     try {
-        const { sectionType } = req.query;
+        const { sectionType, parentId } = req.query;
 
         // Get user from JWT token
         const userEmail = req.user.sub;
@@ -32,7 +32,7 @@ const getFolders = async (req, res) => {
         }
 
         // Build query - use userId from database (MongoDB ObjectId)
-        const query = { user: userId };
+        const query = { user: userId, isTrashed: { $ne: true } };
         
         // Filter by sectionType if provided
         if (sectionType) {
@@ -48,12 +48,19 @@ const getFolders = async (req, res) => {
             query.sectionType = normalizedSectionType;
         }
 
+        // Filter by parent: root folders (no parent) or children of parentId
+        if (parentId && parentId !== '' && parentId !== 'null') {
+            query.parentNodeId = parentId;
+        } else {
+            query.$or = [{ parentNodeId: null }, { parentNodeId: '' }, { parentNodeId: { $exists: false } }];
+        }
+
         // Get folders from database
         // Folders are already nested in user's folder structure:
         // User Root > Section Type > Folder
         // So filtering by user ID ensures we only get folders from user's structure
         const folders = await Folder.find(query)
-            .select('_id name sectionType createdAt')
+            .select('_id name sectionType createdAt remotePath parentNodeId')
             .sort({ createdAt: -1 }); // Newest first
 
         console.log(`Found ${folders.length} folders for user ${userId} (Root: ${user.megaStorage.rootNodeId}), sectionType: ${query.sectionType || 'all'}`);
@@ -72,5 +79,33 @@ const getFolders = async (req, res) => {
     }
 };
 
-module.exports = { getFolders };
+const getTrashedFolders = async (req, res) => {
+    try {
+        const userEmail = req.user.sub;
+        if (!userEmail) {
+            return res.status(401).json({ message: "Invalid token - user email not found" });
+        }
+        const user = await User.findOne({ email: userEmail.toLowerCase().trim() }).select('_id');
+        if (!user) {
+            return res.status(401).json({ message: "User not found" });
+        }
+
+        const folders = await Folder.find({ user: user._id, isTrashed: true })
+            .select('_id name sectionType createdAt remotePath parentNodeId deletedAt')
+            .sort({ deletedAt: -1, createdAt: -1 });
+
+        res.status(200).json({
+            message: "Trashed folders retrieved successfully",
+            folders
+        });
+    } catch (err) {
+        console.error("Error fetching trashed folders:", err);
+        res.status(500).json({
+            message: "Error fetching trashed folders",
+            error: err.message || "Internal server error"
+        });
+    }
+};
+
+module.exports = { getFolders, getTrashedFolders };
 

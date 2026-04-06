@@ -1,6 +1,7 @@
 const User = require('../../models/userModel');
 const jwt = require('jsonwebtoken');
-const jwtService = require('../../utils/jwtService')
+const jwtService = require('../../utils/jwtService');
+const { persistRefreshTokenForUser } = require('../../utils/persistRefreshToken');
 
 // OTP veriy
 const verifyOTP = async (req,res) => {
@@ -35,13 +36,20 @@ const verifyOTP = async (req,res) => {
                 maxAge: 7 * 24 * 60 * 60 * 1000, // 7 Days expiration
                 path: '/' // Ensure cookie is sent to all routes
             });
-            // send token
+            await persistRefreshTokenForUser(user._id, refreshToken.token);
+            // send token and security object so frontend can derive master key and optionally unwrap recovery key
             res.json({
                 _id: user._id,
                 name: user.name,
                 email: user.email,
                 token: accessToken,
-                message: "Login Successful!"
+                salt: user.security?.salt || undefined,
+                message: "Login Successful!",
+                security: user.security ? {
+                    salt: user.security.salt,
+                    recoveryVault: user.security.recoveryVault,
+                    vaultIv: user.security.vaultIv
+                } : null
             });
         
         } else{

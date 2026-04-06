@@ -1,0 +1,25 @@
+services:
+  clamav:
+    image: clamav/clamav:latest
+    container_name: digivault-clamd
+    ports:
+      - "3310:3310"
+    environment:
+      - CLAMAV_NO_FRESHCLAMD=false
+
+  # YARA HTTP API (Linux yara CLI + /rules). Service name: yara_service (build context folder: yara-sidecar/).
+  # Backend: YARA_API_URL=http://127.0.0.1:8088
+  yara_service:
+    build: ./yara-sidecar
+    container_name: digivault-yara-service
+    ports:
+      - "8088:8088"
+    environment:
+      PORT: "8088"
+      RULE_DIR: /rules
+      # Filenames inside ./rules (host folder mounted below)
+      # Override in scanner-lab/.env e.g. YARA_RULE_FILES=digivault_bundle.yarac,local_supplement.yar
+      YARA_RULE_FILES: ${YARA_RULE_FILES:-digivault.yar}
+      YARA_SIDECAR_TOKEN: ${YARA_SIDECAR_TOKEN:-}
+    volumes:
+      - ./rules:/rules:ro

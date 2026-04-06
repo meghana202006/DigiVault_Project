@@ -3,33 +3,35 @@ const redisService = require('../../utils/redisService');
 
 /**
  * Get recent files for the authenticated user.
- * Query params:
- *   - section: Filter by section type (document, image, audio, video, private)
- *   - limit: Number of files to return (default 10, max 20)
+ * Resolves user by id or email (sub) same as dashboard/metadata so token shape doesn't cause 401.
  */
 const getRecentFiles = async (req, res) => {
     try {
-        const userEmail = req.user?.sub;
-        if (!userEmail) {
-            return res.status(401).json({ message: 'Invalid token - user email not found' });
+        const tokenId = req.user?.id || req.user?._id;
+        const tokenSub = req.user?.sub || req.user?.email;
+        const isTokenIdObjectId = tokenId && /^[a-fA-F0-9]{24}$/.test(String(tokenId));
+
+        let user;
+        if (isTokenIdObjectId) {
+            user = await User.findById(tokenId).select('_id').lean();
+        } else {
+            const userEmail = (tokenSub || '').toString().toLowerCase().trim();
+            if (!userEmail) return res.status(401).json({ message: 'Invalid token - user email not found' });
+            user = await User.findOne({ email: userEmail }).select('_id').lean();
         }
 
-        const user = await User.findOne({ email: userEmail.toLowerCase().trim() }).select('_id');
-        if (!user) {
-            return res.status(401).json({ message: 'User not found' });
-        }
+        if (!user) return res.status(401).json({ message: 'User not found' });
 
         const userId = user._id.toString();
         const { section, limit: limitParam } = req.query;
         const limit = Math.min(parseInt(limitParam) || 10, 20);
 
-        // Seed recent files from DB if sorted sets are empty (one-time migration)
         await redisService.sendRecentFilesFromDB(user._id);
 
         const recentFiles = await redisService.getRecentFiles({
             sectionId: section || null,
-            userId: userId,
-            limit: limit
+            userId,
+            limit
         });
 
         return res.status(200).json({

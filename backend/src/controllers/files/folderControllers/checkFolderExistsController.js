@@ -51,16 +51,14 @@ const checkFolderExists = async (req, res) => {
             });
         }
 
-        // Check if folder exists for this user with the same name and section type
-        // Note: Folder model has name as lowercase and unique, so we need to check case-insensitively
-        const normalizedName = name.toLowerCase().trim();
-        
-        console.log(`Checking folder availability in database: userId=${userId}, name="${normalizedName}", sectionType="${normalizedSectionType}"`);
-        
+        // Case-insensitive match: display name keeps user casing; duplicates still blocked (e.g. "Work" vs "work")
+        const trimmed = name.trim();
+        console.log(`Checking folder availability in database: userId=${userId}, name="${trimmed}", sectionType="${normalizedSectionType}"`);
+
         const existingFolder = await Folder.findOne({
             user: userId,
-            name: normalizedName,
-            sectionType: normalizedSectionType
+            sectionType: normalizedSectionType,
+            $expr: { $eq: [{ $toLower: '$name' }, trimmed.toLowerCase()] }
         }).select('_id name');
 
         const folderExists = !!existingFolder;

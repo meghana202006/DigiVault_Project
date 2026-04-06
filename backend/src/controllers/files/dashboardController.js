@@ -5,27 +5,31 @@ const {cacheMethods} = require('../../utils/redisCache');
 // send list of the data user has
 const getAllFiles = async(req, res) => {
     try {
-        // Get user email from JWT token (uses 'sub' field)
-        const userEmail = req.user.sub;
-        if(!userEmail){
-            return res.status(401).json({message:"Invalid token - user email not found"});
+        // Resolve user the same way as metadata & streamEncryptedRangeController2 (handles both JWT id and sub)
+        const tokenId = req.user?.id || req.user?._id;
+        const tokenSub = req.user?.sub || req.user?.email;
+        const isTokenIdObjectId = tokenId && /^[a-fA-F0-9]{24}$/.test(String(tokenId));
+
+        let user;
+        if (isTokenIdObjectId) {
+            user = await User.findById(tokenId).select('_id megaStorage').lean();
+        } else {
+            const userEmail = (tokenSub || '').toString().toLowerCase().trim();
+            if (!userEmail) return res.status(401).json({ message: 'Invalid token - user email not found' });
+            user = await User.findOne({ email: userEmail }).select('_id megaStorage').lean();
         }
 
-        // Get user from database to verify MEGA storage setup
-        const user = await User.findOne({ email: userEmail.toLowerCase().trim() }).select('_id megaStorage');
-        if(!user){
-            return res.status(401).json({message:"User not found"});
-        }
+        if (!user) return res.status(401).json({ message: 'User not found' });
 
         // Verify user has MEGA Storage setup (ensures files are in user's folder structure)
-        if(!user.megaStorage || !user.megaStorage.rootNodeId){
+        if (!user.megaStorage || !user.megaStorage.rootNodeId) {
             return res.status(400).json({
-                message:"User does not have a MEGA Storage setup. Files cannot be retrieved."
+                message: 'User does not have a MEGA Storage setup. Files cannot be retrieved.'
             });
         }
 
         const userId = user._id;
-        const userIdString = userId.toString(); // Convert to string for cache key
+        const userIdString = userId.toString();
 
         // ========== CHECK REDIS CACHE FIRST ==========
         const cachedFiles = await cacheMethods.get(userIdString); // Use userIdString, cacheMethods adds prefix
@@ -46,7 +50,7 @@ const getAllFiles = async(req, res) => {
         // Find all files for this user (files are already nested in user's folder structure)
         // Files are uploaded to: User Root > Section Type > File
         // So filtering by user ID ensures we only get files from user's structure
-        const files = await File.find({user: userId})
+        const files = await File.find({ user: userId, isTrashed: { $ne: true } })
                                 .sort({createdAt: -1})
                                 .select('-url -key');
 
@@ -73,4 +77,35 @@ const getAllFiles = async(req, res) => {
     }
 };
 
-module.exports = {getAllFiles};
+const getTrashedFiles = async (req, res) => {
+    try {
+        const tokenId = req.user?.id || req.user?._id;
+        const tokenSub = req.user?.sub || req.user?.email;
+        const isTokenIdObjectId = tokenId && /^[a-fA-F0-9]{24}$/.test(String(tokenId));
+
+        let user;
+        if (isTokenIdObjectId) {
+            user = await User.findById(tokenId).select('_id megaStorage').lean();
+        } else {
+            const userEmail = (tokenSub || '').toString().toLowerCase().trim();
+            if (!userEmail) return res.status(401).json({ message: 'Invalid token - user email not found' });
+            user = await User.findOne({ email: userEmail }).select('_id megaStorage').lean();
+        }
+        if (!user) return res.status(401).json({ message: 'User not found' });
+
+        const files = await File.find({ user: user._id, isTrashed: true })
+            .sort({ deletedAt: -1, createdAt: -1 })
+            .select('-url -key');
+
+        res.status(200).json({
+            message: 'Trashed files fetched successfully',
+            count: files.length,
+            files
+        });
+    } catch (err) {
+        console.error('Trash list error:', err);
+        res.status(500).json({ message: 'Failed to load trashed files', error: err.message });
+    }
+};
+
+module.exports = { getAllFiles, getTrashedFiles };

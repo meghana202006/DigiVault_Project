@@ -1,0 +1,13 @@
+{
+  "watch": ["server.js", "src"],
+  "ext": "js,json",
+  "delay": 1500,
+  "ignore": [
+    "**/node_modules/**",
+    "**/temp/**",
+    "**/*.tmp",
+    "../frontend/**",
+    "../scanner-lab/**",
+    "../*.md"
+  ]
+}

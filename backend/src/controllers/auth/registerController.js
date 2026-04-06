@@ -141,21 +141,32 @@ const register = async (req,res)=>{
         // const rawPasskey = crypto.randomBytes(16).toString('hex');
         // const protectedPasskey = encryptPasskey(rawPasskey);
         
-        // if user ont exist
+      
+
+        // 2. PROVISION SPACE FIRST (Await the Rclone RCD process)
+        // We do this before creating the user so we have the data ready.
+        console.log("Provisioning MEGA space via Rclone RCD...");
+        const folderInfo = await provisionUserSpace(); 
+        console.log("Folder info received successfully:", folderInfo.uuid);
+
+        // 3. CREATE USER (Including the storage info)
         const user = await User.create({
             username: normalizedUsername,
             email: lowerEmail,
             password,
-            security:{
-                salt, 
-                recoveryVault, 
-                vaultIv
+            security: { salt, recoveryVault, vaultIv },
+            megaStorage: {
+                uuid: folderInfo.uuid,
+                rootNodeId: folderInfo.rootNodeId,
+                // Converting object to Map for your schema
+                sectionNodeIds: new Map(Object.entries(folderInfo.sectionNodeIds))
             }
-        });
-
-        // Return success response immediately
-        res.status(201).json({
-
+        });  
+        
+        //4. RETURN SUCCESS
+        // Now the client receives success only when the folder actually exists.
+        console.log("Registration and Provisioning Successful!");
+        return res.status(201).json({
             message: "Registration Successful!",
             user: {
                 _id: user._id,
@@ -163,31 +174,16 @@ const register = async (req,res)=>{
                 email: user.email
             }
         });
-        console.log("Registration Successful!");
-
-        // Create MEGA folders in background (after response is sent)
-        provisionUserSpace()
-            .then((folderInfo) => {
-                console.log("Folder info received:", folderInfo);
-                user.megaStorage.uuid = folderInfo.uuid;
-                user.megaStorage.rootNodeId = folderInfo.rootNodeId;
-                user.megaStorage.sectionNodeIds = new Map(Object.entries(folderInfo.sectionNodeIds));
-                
-                return user.save();
-            })
-            .then(() => {
-                console.log("Space provisioned successfully to user:", user.username);
-            })
-            .catch((folderError) => {
-                console.error("Space provisioning failed for user:", user.username);
-                console.error("Error details:", folderError);
-            });
-      
-    } catch (err){
+    } catch (err) {
         console.log("Register Error:", err);
+        const message = err.message || "Registration failed";
+        const isRclone = err.isRcloneError === true;
         res.status(500).json({
             message: "Registration failed",
-            error: err.message || "Invalid input"
+            error: message,
+            hint: isRclone
+                ? "Check that rclone rcd is running (rclone rcd --rc-no-auth --config \"path/to/rclone.conf\") and that the remote name in .env (RCLONE_MEGA_REMOTE) exists in that config."
+                : undefined
         });
     }
 };

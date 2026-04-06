@@ -14,7 +14,10 @@ function useHashRoute() {
                 "#reset-password":"reset-password",
                 "#success":"success",
                 "#recovery-key":"recovery-key",
-                
+                "#updated-recovery-key":"updated-recovery-key",
+                "#setup-private":"setup-private",
+                "#unlock-private":"unlock-private",
+                "#forgot-private-password":"forgot-private-password",
             }
             if(routes[hash]){
                 setStep(routes[hash])

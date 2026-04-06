@@ -118,12 +118,12 @@ function Home() {
         </div>
 
         <div className="flex flex-col gap-10 px-6 md:px-10 mt-20">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 md:gap-10">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-12 md:gap-12">
             {features.slice(0, 4).map((feature, index) => (
               <FeatureCard key={index} {...feature} />
             ))}
           </div>
-          <div className="flex flex-wrap justify-center gap-8 md:gap-10 lg:gap-[120px]">
+          <div className="flex flex-wrap justify-center gap-12 md:gap-12 lg:gap-[100px]">
             {features.slice(4, 6).map((feature, index) => (
               <FeatureCard key={index + 4} {...feature} />
             ))}

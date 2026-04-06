@@ -1,17 +1,19 @@
 /**
  * Fast file encryption using Web Workers (hardware-accelerated AES-GCM in separate threads).
- * Chunk size: 5MB (≤100MB), 10MB (100–600MB), 20MB (≥600MB).
- * Raw key is sent to workers (CryptoKey cannot be transferred); upload concurrency limited to 3.
+ * Chunk size: 5MB (≤100MB), 10MB (100–600MB), 20MB (≥600MB). Same for all types (docx, video, image, etc.).
+ * Video playback uses a separate 500 KB / 750 KB delivery cycle in the Service Worker (MediaSource) only.
+ * Upload: POST /api/files/upload only (chunked multipart with chunkedData). Status: GET /api/files/status/:fileId.
  */
 
 import axiosInstance from "../axiosInstance";
 
-const UPLOAD_CONCURRENCY = 3;
+const UPLOAD_CONCURRENCY = 6;
 const MAX_WORKERS = 4;
 /** First N chunks carry metadata so the server can start MEGA from whichever arrives first (First-Arrival Initialization). */
 const METADATA_CHUNK_LIMIT = 3;
 
-function getChunkIV(masterIV, chunkIndex) {
+/** Derive per-chunk IV from master IV; must match backend/decryption. Exported for stream decryption. */
+export function getChunkIV(masterIV, chunkIndex) {
   const chunkIV = new Uint8Array(masterIV);
   const view = new DataView(chunkIV.buffer);
   const currentCounter = view.getUint32(8);
@@ -19,16 +21,25 @@ function getChunkIV(masterIV, chunkIndex) {
   return chunkIV;
 }
 
-/** Upload chunk to BullMQ flow (POST /files/upload). */
-const uploadChunk = async (encryptedChunk, fileId, chunkIndex, masterIV, isLastChunk, wrappedKey, metadata, totalEncryptedSize) => {
+/** Upload one chunk to POST /api/files/upload (only upload route used). */
+const uploadChunk = async (
+  encryptedChunk,
+  fileId,
+  chunkIndex,
+  masterIV,
+  isLastChunk,
+  wrappedKey,
+  metadata,
+  totalEncryptedSize
+) => {
   const formData = new FormData();
   formData.append('fileId', fileId);
   formData.append('chunkId', chunkIndex);
   formData.append('isLastChunk', isLastChunk);
 
-  // Omni-metadata: send metadata with first METADATA_CHUNK_LIMIT chunks so server can init from any of them (no race).
   if (chunkIndex < METADATA_CHUNK_LIMIT && metadata) {
     formData.append('sectionType', metadata.sectionType);
+    if (metadata.parentPath) formData.append('parentPath', metadata.parentPath);
     if (totalEncryptedSize != null) formData.append('totalSize', totalEncryptedSize);
     if (masterIV) formData.append('masterIV', btoa(String.fromCharCode(...masterIV)));
     if (wrappedKey) formData.append('wrappedKey', btoa(String.fromCharCode(...new Uint8Array(wrappedKey))));
@@ -45,48 +56,37 @@ const uploadChunk = async (encryptedChunk, fileId, chunkIndex, masterIV, isLastC
 };
 
 /**
- * Upload one encrypted chunk to MEGAcmd flow (POST /files/upload-chunk).
- * Sends offset so server can write at the correct position and chunk order cannot get messed up.
- * Safe to call in parallel; server writes at offset = chunkIndex * chunkSize.
- */
-export const uploadChunkWithOffset = async (encryptedChunk, fileId, chunkIndex, chunkSize, isLastChunk) => {
-  const formData = new FormData();
-  formData.append('fileId', fileId);
-  formData.append('chunkIndex', chunkIndex);
-  formData.append('offset', chunkIndex * chunkSize);
-  formData.append('isLastChunk', isLastChunk);
-  formData.append('chunkData', new Blob([encryptedChunk], { type: 'application/octet-stream' }));
-
-  const response = await axiosInstance.post('/files/upload-chunk', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
-    timeout: 600000
-  });
-  return response.data;
-};
-
-/**
  * Poll GET /files/status/:fileId until the backend (BullMQ worker or in-process job) has finished
  * the MEGA transfer. Keeps the upload "alive" until the file is confirmed in MEGA.
  */
 async function waitForFinalSync(fileId, onProgress) {
-  const POLL_INTERVAL_MS = 2000;
-  const MAX_ATTEMPTS = 300; // ~10 min
-  onProgress?.(50);
+  const POLL_INTERVAL_MS = 800;
+  const MAX_ATTEMPTS = 450; // ~6 min at 800ms
+  let lastProgress = 50;
+  onProgress?.(lastProgress);
 
   for (let attempts = 0; attempts < MAX_ATTEMPTS; attempts++) {
     try {
       const response = await axiosInstance.get(`/files/status/${fileId}`);
-      const { status, file, error } = response.data;
+      const { status, file, error, progress } = response.data;
 
       if (status === 'completed') {
+        onProgress?.(100);
         return file;
       }
       if (status === 'error') {
         throw new Error(error || 'Server-to-MEGA transfer failed.');
       }
 
-      const megaPhaseProgress = 50 + Math.min(attempts * 2, 49);
-      onProgress?.(megaPhaseProgress);
+      const progressNum = typeof progress === 'number' ? progress : null;
+      if (progressNum !== null && (status === 'uploading' || status === 'processing')) {
+        lastProgress = Math.max(lastProgress, Math.min(99, progressNum));
+        onProgress?.(lastProgress);
+      } else {
+        const fallback = 50 + Math.min(Math.floor(attempts / 4), 49);
+        lastProgress = Math.max(lastProgress, fallback);
+        onProgress?.(lastProgress);
+      }
       await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
     } catch (err) {
       if (err.response?.status === 404) {
@@ -128,16 +128,18 @@ function encryptInWorker(worker, file, masterIV, chunkIndex, currentChunkSize) {
 }
 
 /**
- * Run one worker over its assigned chunk indices; write results into encryptedChunks.
+ * Run one worker over its assigned chunk indices; write results into encryptedChunks
+ * and resolve the corresponding chunkResolvers so upload can start as soon as each chunk is ready.
  */
-async function runWorker(worker, indices, file, masterIV, currentChunkSize, encryptedChunks) {
+async function runWorker(worker, indices, file, masterIV, currentChunkSize, encryptedChunks, chunkResolvers) {
   for (const i of indices) {
     const enc = await encryptInWorker(worker, file, masterIV, i, currentChunkSize);
     encryptedChunks[i] = enc;
+    if (chunkResolvers && chunkResolvers[i]) chunkResolvers[i]();
   }
 }
 
-export async function encryptFile(file, masterKey, section, onProgress, displayName) {
+export async function encryptFile(file, masterKey, section, onProgress, displayName, options = {}) {
   const MB = 1024 * 1024;
   const SIZE_100_MB = 100 * MB;
   const SIZE_600_MB = 600 * MB;
@@ -164,11 +166,17 @@ export async function encryptFile(file, masterKey, section, onProgress, displayN
   const rawKey = await window.crypto.subtle.exportKey("raw", fileKey);
 
   const fileId = crypto.randomUUID();
+  // Use only the filename (strip any path like C:\fakepath\ or /path/) so backend never sees a "local path"
+  const safeName = (displayName != null && String(displayName).trim() !== '')
+    ? String(displayName).replace(/^.*[/\\]/, '').trim()
+    : (file.name ? String(file.name).replace(/^.*[/\\]/, '').trim() : 'file');
   const metadata = {
-    name: displayName != null && displayName.trim() !== '' ? displayName.trim() : file.name,
+    name: safeName || 'file',
     size: file.size,
     type: file.type,
-    sectionType: section
+    sectionType: section,
+    parentPath: options?.parentPath || '',
+    ...(options?.scanToken ? { scanToken: options.scanToken } : {})
   };
 
   const workerCount = Math.min(MAX_WORKERS, navigator.hardwareConcurrency || 4, totalChunks);
@@ -190,14 +198,12 @@ export async function encryptFile(file, masterKey, section, onProgress, displayN
     }));
 
     const encryptedChunks = new Array(totalChunks);
+    const chunkResolvers = new Array(totalChunks);
+    const chunkPromises = Array.from({ length: totalChunks }, (_, i) => new Promise((r) => { chunkResolvers[i] = r; }));
     const indicesPerWorker = Array.from({ length: workerCount }, () => []);
     for (let i = 0; i < totalChunks; i++) {
       indicesPerWorker[i % workerCount].push(i);
     }
-
-    await Promise.all(
-      workers.map((w, idx) => runWorker(w, indicesPerWorker[idx], file, masterIV, currentChunkSize, encryptedChunks))
-    );
 
     let uploadedCount = 0;
     const uploadChunkAtIndex = async (i) => {
@@ -218,10 +224,21 @@ export async function encryptFile(file, masterKey, section, onProgress, displayN
       onProgress?.(Math.round((uploadedCount / totalChunks) * 50));
     };
 
-    const uploadIndices = Array.from({ length: UPLOAD_CONCURRENCY }, (_, t) =>
-      Array.from({ length: Math.ceil((totalChunks - t) / UPLOAD_CONCURRENCY) }, (_, k) => t + k * UPLOAD_CONCURRENCY).filter((i) => i < totalChunks)
+    const runWorkersPromise = Promise.all(
+      workers.map((w, idx) => runWorker(w, indicesPerWorker[idx], file, masterIV, currentChunkSize, encryptedChunks, chunkResolvers))
     );
-    await Promise.all(uploadIndices.map((indices) => Promise.all(indices.map((i) => uploadChunkAtIndex(i)))));
+
+    const concurrency = Math.min(UPLOAD_CONCURRENCY, totalChunks);
+    const uploadWorkers = Array.from({ length: concurrency }, (_, workerId) =>
+      (async () => {
+        for (let i = workerId; i < totalChunks; i += concurrency) {
+          await chunkPromises[i];
+          await uploadChunkAtIndex(i);
+        }
+      })()
+    );
+
+    await Promise.all([runWorkersPromise, ...uploadWorkers]);
 
     const finalFile = await waitForFinalSync(fileId, onProgress);
     onProgress?.(100);

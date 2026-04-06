@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import { CheckCircle } from 'lucide-react'
 import { FaArrowRight } from 'react-icons/fa'
 import ModalContainer from '../../shared/ModalContainer'
@@ -6,6 +6,18 @@ import { useNavigate } from 'react-router-dom'
 
 function ResetSuccessStep({ onClose }) {
   const navigate = useNavigate();
+
+  // Auto-redirect to login after a few seconds when coming from updated recovery key flow
+  useEffect(() => {
+    const shouldAutoRedirect = sessionStorage.getItem('resetSuccessAutoRedirect') === 'true';
+    if (!shouldAutoRedirect) return;
+    sessionStorage.removeItem('resetSuccessAutoRedirect');
+    const t = setTimeout(() => {
+      if (onClose) onClose();
+      navigate('/login', { replace: true });
+    }, 3000);
+    return () => clearTimeout(t);
+  }, [onClose, navigate]);
 
   // Handle close button - navigate to login
   const handleClose = () => {

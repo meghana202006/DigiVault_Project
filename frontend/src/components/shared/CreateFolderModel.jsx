@@ -7,7 +7,14 @@ import { createFolder } from '../../utils/folderApi'
 import { normalizeSectionType } from '../../utils/sectionTypeHelper'
 import useFolderNameAvailability from '../hooks/useFolderNameAvailability'
 
-function CreateFolderModel({ isActive, onClose, containerRef, sectionType = 'document', onFolderCreated }) {
+function CreateFolderModel({
+  isActive,
+  onClose,
+  containerRef,
+  sectionType = 'document',
+  parentId = null,
+  onFolderCreated
+}) {
   const [folderName, setFolderName] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
@@ -102,7 +109,7 @@ function CreateFolderModel({ isActive, onClose, containerRef, sectionType = 'doc
       // Normalize section type to match backend enum (Documents, Images, Audio, Videos, Private)
       const normalizedSectionType = normalizeSectionType(sectionType);
       
-      const response = await createFolder(folderName.trim(), normalizedSectionType);
+      const response = await createFolder(folderName.trim(), normalizedSectionType, parentId);
       
       if (response && response.folder) {
         // Call callback to refresh folder list

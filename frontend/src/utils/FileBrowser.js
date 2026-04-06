@@ -1,13 +1,22 @@
 import React, { useEffect, useState } from 'react';
+import axiosInstance from './axiosInstance';
 
 const FileBrowser = () => {
     const [files, setFiles] = useState([]);
+    const [error, setError] = useState(null);
 
-    // This function fetches from your API (which reads from Redis)
+    // Fetch files via axiosInstance so 401 triggers token refresh and retry
     const fetchFiles = async () => {
-        const response = await fetch('http://localhost:3000/api/files');
-        const data = await response.json();
-        setFiles(data);
+        setError(null);
+        try {
+            const response = await axiosInstance.get('/files/dashboard');
+            const data = response.data;
+            // Dashboard returns { files: [...] }; support raw array for backwards compatibility
+            const list = Array.isArray(data?.files) ? data.files : (Array.isArray(data) ? data : []);
+            setFiles(list);
+        } catch (err) {
+            setError(err?.response?.data?.message || err?.message || 'Failed to load files.');
+        }
     };
 
     useEffect(() => {
@@ -29,7 +38,10 @@ const FileBrowser = () => {
 
     return (
         <div>
-            {files.map(file => <div key={file.id}>{file.name}</div>)}
+            {error && <div className="text-red-500 text-sm mb-2">{error}</div>}
+            {files.map(file => (
+                <div key={file.id || file._id}>{file.name}</div>
+            ))}
         </div>
     );
 };

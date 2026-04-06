@@ -1,12 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Navigate, useLocation } from 'react-router-dom';
-import axios from 'axios';
-import { getApiBaseURL } from '../../utils/axiosInstance';
+import { Navigate } from 'react-router-dom';
+import axiosInstance from '../../utils/axiosInstance';
+import { handleWaf403IfAny } from '../../utils/securityBlock';
 
 function ProtectedRoute({ children }) {
   const [isAuthenticated, setIsAuthenticated] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const location = useLocation();
 
   useEffect(() => {
     const checkAuth = async () => {
@@ -27,11 +26,7 @@ function ProtectedRoute({ children }) {
       } catch (error) {
         // Token invalid, try to refresh
         try {
-          const refreshRes = await axios.post(
-            `${getApiBaseURL()}/users/refreshToken`,
-            {},
-            { withCredentials: true }
-          );
+          const refreshRes = await axiosInstance.post('/users/refreshToken', {});
           
           if (refreshRes.data.token) {
             localStorage.setItem('accessToken', refreshRes.data.token);
@@ -41,8 +36,12 @@ function ProtectedRoute({ children }) {
             localStorage.removeItem('accessToken');
           }
         } catch (refreshError) {
-          setIsAuthenticated(false);
-          localStorage.removeItem('accessToken');
+          if (handleWaf403IfAny(refreshError)) {
+            setIsAuthenticated(!!localStorage.getItem('accessToken'));
+          } else {
+            setIsAuthenticated(false);
+            localStorage.removeItem('accessToken');
+          }
         }
       } finally {
         setIsLoading(false);
@@ -61,8 +60,8 @@ function ProtectedRoute({ children }) {
   }
 
   if (!isAuthenticated) {
-    // Redirect to login and save the attempted location
-    return <Navigate to="/login" state={{ from: location }} replace />;
+    // No access token or invalid — show 401 Unauthorized page
+    return <Navigate to="/401" replace />;
   }
 
   return children;

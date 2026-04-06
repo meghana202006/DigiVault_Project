@@ -78,11 +78,41 @@ const fileTypeColorMap = {
 
 const getFileTypeColor = (fileType) =>{
     if(!fileType) return 'from-slate-600 to-slate-700';
-
-    console.log(fileType);
     const normalizedType = fileType.toLowerCase();
-    console.log(fileTypeColorMap[normalizedType]);
-
     return fileTypeColorMap[normalizedType] || 'from-slate-600 to-slate-700';
 }
-export { formatFileSize, formatFileDate , getFileTypeLabel , getFileIcon, getFileTypeColor};
+
+/** Extension from filename for badge (e.g. "report.pdf" -> "pdf") */
+const getFileExtension = (name) => {
+  if (!name || typeof name !== 'string') return '';
+  const parts = name.trim().split('.');
+  return parts.length > 1 ? parts.pop().toLowerCase() : '';
+};
+
+/** Full Tailwind classes for left glow bar on hover (so purging works) */
+const fileTypeGlowBarClasses = {
+  document: 'bg-cyan-500 shadow-[0_0_8px_rgba(6,182,212,0.6)]',
+  image: 'bg-rose-500 shadow-[0_0_8px_rgba(244,63,94,0.6)]',
+  audio: 'bg-violet-500 shadow-[0_0_8px_rgba(139,92,246,0.6)]',
+  video: 'bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]',
+  private: 'bg-sky-500 shadow-[0_0_8px_rgba(14,165,233,0.6)]',
+};
+const getFileTypeGlowBarClass = (fileType) => {
+  if (!fileType) return 'bg-slate-500';
+  return fileTypeGlowBarClasses[fileType.toLowerCase()] || 'bg-slate-500';
+};
+
+/** Badge background for ext label (same accent as glow) */
+const fileTypeBadgeClasses = {
+  document: 'bg-cyan-500',
+  image: 'bg-rose-500',
+  audio: 'bg-violet-500',
+  video: 'bg-emerald-500',
+  private: 'bg-sky-500',
+};
+const getFileTypeBadgeClass = (fileType) => {
+  if (!fileType) return 'bg-slate-500';
+  return fileTypeBadgeClasses[fileType.toLowerCase()] || 'bg-slate-500';
+};
+
+export { formatFileSize, formatFileDate, getFileTypeLabel, getFileIcon, getFileTypeColor, getFileExtension, getFileTypeGlowBarClass, getFileTypeBadgeClass };

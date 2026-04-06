@@ -2,11 +2,13 @@ const nodemailer = require('nodemailer');
 
 const sendEmail = async(email, otp) => {
     try{
+        // Gmail App Passwords are 16 chars; .env may have spaces (e.g. "bowf kdna ehsq kqre") — strip them so auth works
+        const emailPass = (process.env.EMAIL_PASS || '').replace(/\s/g, '');
         const transporter = nodemailer.createTransport({
             service:'gmail',
             auth:{
                 user: process.env.EMAIL_USER,
-                pass: process.env.EMAIL_PASS,
+                pass: emailPass,
             },
         });
 
@@ -98,8 +100,9 @@ const sendEmail = async(email, otp) => {
         console.log(`email send sucessfully to: ${email}`)
     
     } catch (err) {
-        console.log('email send failed');
-        throw new Error('email could not be sent')
+        const reason = err.response || err.message || String(err);
+        console.error('Email send failed:', reason);
+        throw new Error(err.message || 'email could not be sent');
     }
 };
 

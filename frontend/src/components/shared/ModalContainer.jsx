@@ -56,6 +56,7 @@ function ModalContainer({
 
   // Padding mapping
   const paddingClasses = {
+    none: "p-0",
     sm: "p-4",
     md: "p-8",
     lg: "p-10",
